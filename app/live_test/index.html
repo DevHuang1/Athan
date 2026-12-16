@@ -141,9 +141,6 @@
     .meter-row .lab { width: 92px; }
     .pill { margin-left: 0; }
   }
-  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-  .btn.primary:hover { background: var(--accent-dark); color: #fff; }
-  .btn.primary:disabled:hover { background: var(--pending); border-color: var(--pending); color: #fff; }
   .ai-output { border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; background: var(--panel-soft); }
   .ai-empty { color: var(--pending); margin: 4px 0; }
   .ai-output h3 { font-size: 13px; margin: 18px 0 6px; color: var(--accent-dark); }
@@ -241,7 +238,6 @@
       <span class="counts" id="aiStatus">AI notes appear automatically here when recording stops.</span>
       <span class="spacer"></span>
       <button class="btn" id="copyAiBtn" type="button" disabled>Copy AI notes (.md)</button>
-      <button class="btn primary" id="aiBtn" type="button" disabled>Summarize with AI</button>
     </div>
     <div id="aiOutput" class="ai-output" hidden></div>
   </section>
@@ -270,7 +266,6 @@ const countsEl = document.getElementById("counts");
 const autoscrollEl = document.getElementById("autoscroll");
 const serverPill = document.getElementById("serverPill");
 const serverPillText = document.getElementById("serverPillText");
-const aiBtn = document.getElementById("aiBtn");
 const aiStatusEl = document.getElementById("aiStatus");
 const aiOutputEl = document.getElementById("aiOutput");
 const copyAiBtn = document.getElementById("copyAiBtn");
@@ -297,7 +292,6 @@ function updateCounts() {
   const t = transcriptParts.join(" ").trim();
   const words = t ? t.split(/\s+/).length : 0;
   countsEl.textContent = words + " words · " + t.length + " characters";
-  if (!aiBusy) aiBtn.disabled = !t;
 }
 function clearTranscript() {
   transcriptParts = [];
@@ -545,7 +539,6 @@ async function summarizeWithAi() {
   if (aiBusy) return;
   if (!text) { showError("Nothing to summarize yet — record or upload audio first."); return; }
   aiBusy = true;
-  aiBtn.disabled = true;
   // Background mode: keep the panel hidden while the AI runs; only the
   // final formatted notes are shown. One small status line tracks progress.
   aiStatusEl.textContent = aiConfigured
@@ -572,7 +565,6 @@ async function summarizeWithAi() {
     aiStatusEl.textContent = "AI structuring failed — see above.";
   }
   aiBusy = false;
-  aiBtn.disabled = !transcriptParts.join("").trim();
 }
 function maybeAutoSummarize() {
   // Always automatic: right after recording/upload finishes, send the
@@ -580,7 +572,6 @@ function maybeAutoSummarize() {
   // formatted notes (panel stays hidden while structuring runs).
   if (transcriptParts.join("").trim()) summarizeWithAi();
 }
-aiBtn.addEventListener("click", summarizeWithAi);
 copyAiBtn.addEventListener("click", async () => {
   if (!lastAi) return;
   try { await navigator.clipboard.writeText(aiToMarkdown(lastAi)); aiStatusEl.textContent = "AI notes copied as Markdown."; }
