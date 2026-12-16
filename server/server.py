@@ -30,6 +30,31 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+
+def _load_dotenv():
+    """Fill missing env vars from a local .env file (dev convenience).
+
+    Searches cwd, this file's directory, then the project root. Real
+    environment variables (e.g. set by Railway) always take precedence;
+    values are never printed. Production deployments don't need this.
+    """
+    here = Path(__file__).resolve().parent
+    for cand in (Path.cwd() / ".env", here / ".env", here.parent / ".env"):
+        if not cand.is_file():
+            continue
+        for line in cand.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            key, val = key.strip(), val.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = val
+        return
+
+
+_load_dotenv()
+
 DATA_DIR = Path(os.environ.get("DATA_DIR", Path(__file__).resolve().parent / "data"))
 DB_PATH = DATA_DIR / "athan.db"
 # Older Athan DBs used raj.db; adopt one if present (fresh Railway volumes
