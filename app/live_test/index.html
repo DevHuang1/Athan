@@ -320,7 +320,13 @@ for (const [el, key] of SETTINGS) {
     try { localStorage.setItem(key, el.value); } catch (e) {}
   });
 }
-function serverUrl() { return serverUrlInput.value.trim().replace(/\/+$/, ""); }
+let hostedOnAthan = false; // true when this page itself is served by the Athan server
+function serverUrl() {
+  const v = serverUrlInput.value.trim().replace(/\/+$/, "");
+  if (v) return v;
+  // Same-origin mode: page served by the Athan server (e.g. on Railway).
+  return hostedOnAthan ? location.origin : "";
+}
 function authHeaders() {
   const h = { "Content-Type": "application/json" };
   const t = apiTokenInput.value.trim();
@@ -423,7 +429,8 @@ async function transcribeBlob(blob, label) {
     maybeScroll();
   } catch (e) {
     p.querySelector(".body").textContent = "Failed: " + e.message;
-    showError("Transcription failed: " + e.message);
+    showError("Transcription failed: " + e.message +
+      (e.message && e.message.includes("ASR") ? "" : " Is the local model server running on port 8765?"));
   }
 }
 
@@ -776,9 +783,13 @@ document.getElementById("clearBtn").addEventListener("click", () => {
 // Show whether the local model server is reachable.
 fetch("/health").then((r) => r.json()).then((h) => {
   if (h.ok) {
-    setStatus("Server ready", "Model loaded in " + h.load_seconds + "s. Press Start and speak.");
+    hostedOnAthan = h.service === "Athan server";
+    const detail = hostedOnAthan
+      ? "Server connected. Press Start and speak."
+      : "Model loaded in " + h.load_seconds + "s. Press Start and speak.";
+    setStatus("Server ready", detail);
     serverPill.classList.add("ready");
-    serverPillText.textContent = "Model ready";
+    serverPillText.textContent = hostedOnAthan ? "Server ready" : "Model ready";
     aiConfigured = !!h.llm;
     aiStatusEl.textContent = aiConfigured
       ? "AI notes appear automatically here when recording stops."

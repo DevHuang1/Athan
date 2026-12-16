@@ -88,6 +88,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_client_id
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
 MIGRATION_COLUMNS = ("client_session_id", "fingerprint", "cleaned_text", "clean_method")
+# The one-press web UI, served at "/" (also used by the local live-test server).
+UI_PATH = Path(__file__).resolve().parent.parent / "app" / "live_test" / "index.html"
 
 
 def using_postgres():
@@ -335,6 +337,53 @@ def fallback_structure(session):
         "vocabulary": [], "questions": [],
         "method": "extractive-fallback (set LLM_API_KEY for AI structuring)",
     }
+
+
+# ------------------------------------------------------------------ ASR proxy
+def _multipart_wav(wav_bytes, filename="audio.wav"):
+    """Build an OpenAI-style multipart body for /v1/audio/transcriptions."""
+    boundary = "----athan" + uuid.uuid4().hex
+    head = (f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+            "Content-Type: audio/wav\r\n\r\n").encode()
+    model = (f"\r\n--{boundary}\r\n"
+             'Content-Disposition: form-data; name="model"\r\n\r\n'
+             "whisper-1").encode()
+    tail = f"\r\n--{boundary}--\r\n".encode()
+    return b"".join([head, wav_bytes, model, tail]), \
+        f"multipart/form-data; boundary={boundary}"
+
+
+def transcribe_via_asr(wav_bytes):
+    """Send a WAV to the ASR service (llama.cpp server running the Raj GGUF).
+
+    ASR_URL is the service base URL, e.g. http://athan-asr.railway.internal:8080
+    on Railway's private network. Returns {text, language, seconds}.
+    """
+    asr = (os.environ.get("ASR_URL") or "").rstrip("/")
+    if not asr:
+        raise RuntimeError(
+            "No ASR configured. Set ASR_URL to a llama.cpp server running Raj "
+            "(or use the local server on this Mac, which runs Raj via MLX).")
+    body, ctype = _multipart_wav(wav_bytes)
+    req = urllib.request.Request(asr + "/v1/audio/transcriptions", data=body, method="POST")
+    req.add_header("Content-Type", ctype)
+    t0 = time.time()
+    with urllib.request.urlopen(req, timeout=900) as resp:
+        result = json.loads(resp.read().decode("utf-8"))
+    text = result.get("text") or ""
+    language = result.get("language")
+    # llama.cpp's ASR output looks like "language Burmese<asr_text>…".
+    if "<asr_text>" in text:
+        prefix, _, text = text.partition("<asr_text>")
+        if language is None and prefix.lower().startswith("language "):
+            language = prefix[len("language "):].strip()
+    if language in ("None", "", None):
+        language = None
+    return {"text": text.strip(),
+            "language": language,
+            "seconds": round(time.time() - t0, 2),
+            "audio_bytes": len(wav_bytes)}
 
 
 # -------------------------------------------------------- transcript cleanup
@@ -777,12 +826,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parts = [p for p in self.path.split("/") if p]
-        if self.path in ("/health", "/"):
+        if self.path == "/health":
             self._json({"ok": True, "service": "Athan server",
                         "storage": "postgres" if using_postgres() else "sqlite",
                         "llm": bool(os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")),
                         "notion": bool(os.environ.get("NOTION_TOKEN")),
-                        "telegram": bool(os.environ.get("TELEGRAM_BOT_TOKEN"))})
+                        "telegram": bool(os.environ.get("TELEGRAM_BOT_TOKEN")),
+                        "asr": bool(os.environ.get("ASR_URL"))})
+        elif self.path in ("/", "/index.html"):
+            page = UI_PATH
+            if not page.is_file():
+                self._json({"error": "UI not found", "expected": str(page)}, 404)
+                return
+            data = page.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
         elif parts and parts[0] == "api" and not self._authorized():
             # Transcripts are personal data: /api/* GETs need the token too.
             self._json({"error": "unauthorized"}, 401)
@@ -809,7 +870,54 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._json({"error": "not found"}, 404)
 
+    def _handle_transcribe(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 50 * 1024 * 1024:
+            self._json({"error": f"bad upload size: {length}"}, 400)
+            return
+        data = self.rfile.read(length)
+        if data[:4] != b"RIFF":
+            self._json({"error": "expected a WAV file (RIFF header missing)"}, 400)
+            return
+        try:
+            self._json(transcribe_via_asr(data))
+        except Exception as e:
+            self._json({"error": str(e)}, 502)
+
+    def _handle_structure(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 5 * 1024 * 1024:
+            self._json({"error": f"bad payload size: {length}"}, 400)
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            self._json({"error": "invalid JSON"}, 400)
+            return
+        text = (payload.get("text") or "").strip()
+        if not text:
+            self._json({"error": "empty transcript text"}, 400)
+            return
+        sess = {"title": str(payload.get("title") or "Live test session"),
+                "subject": str(payload.get("subject") or ""),
+                "transcript_text": text}
+        try:
+            structured, clean_text, _ = structure_with_cleanup(sess)
+            structured["cleaned_text"] = clean_text or ""
+        except Exception as e:
+            structured = fallback_structure(sess)
+            structured["error"] = f"AI structuring failed ({e}); used fallback"
+            structured["cleaned_text"] = ""
+        self._json(structured)
+
     def do_POST(self):
+        # UI endpoints (no stored data involved): raw WAV in, notes out.
+        if self.path == "/transcribe":
+            self._handle_transcribe()
+            return
+        if self.path == "/structure":
+            self._handle_structure()
+            return
         if not self._authorized():
             self._json({"error": "unauthorized"}, 401)
             return
