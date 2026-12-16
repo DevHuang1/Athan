@@ -976,6 +976,289 @@ def send_telegram_document(structured, session=None):
     return telegram_send_document_file(chat_id, f"{name}.md", md.encode("utf-8"), "text/markdown")
 
 
+# -------------------------------------------------------- telegram command bot
+# Incoming updates (webhook on Railway, long polling locally) power the
+# greeting when the bot joins a group and the on-demand note commands.
+TELEGRAM_COMMANDS = [
+    {"command": "history", "description": "List stored class notes (.md) with timestamps"},
+    {"command": "notes", "description": "Send the .md notes for a session id"},
+    {"command": "latest", "description": "Send the most recent notes as .md"},
+    {"command": "chatid", "description": "Show this chat's Telegram id"},
+    {"command": "help", "description": "What Athan can do"},
+]
+
+
+def _tg_fit(lines, limit=3900):
+    """Join lines up to Telegram's 4096-char limit, dropping whole trailing
+    lines so no HTML tag is cut in half."""
+    text = ""
+    for line in lines:
+        candidate = f"{text}\n{line}" if text else line
+        if len(candidate) > limit:
+            break
+        text = candidate
+    return text or (lines[0] if lines else "")
+
+
+def _tg_ts(value):
+    """ISO timestamp -> 'YYYY-MM-DD HH:MM' (UTC when a timezone is present)."""
+    if not value:
+        return ""
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc)
+        return dt.strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        return str(value)[:16]
+
+
+def _tg_help_text(chat=None):
+    chat_id = (chat or {}).get("id")
+    lines = ["🤖 <b>Athan</b> — class-notes bot", "",
+             "I post each class's notes here, and can send them back on demand:", "",
+             "/history [n] – list stored notes (.md) with timestamps",
+             "/notes &lt;id&gt; – send the .md file for a session",
+             "/latest – send the most recent notes",
+             "/chatid – show this chat's Telegram id",
+             "/help – this message", "",
+             "PDF: open the notes in the Athan web UI and print → Save as PDF."]
+    if chat_id is not None:
+        lines += ["", f"Chat id: <code>{chat_id}</code>"]
+    return _tg_fit(lines)
+
+
+def _tg_allowed_chat(chat_id):
+    """Notes are personal data: only the configured classroom chat may read them."""
+    configured = telegram_chat_id()
+    return bool(configured) and str(chat_id) == str(configured)
+
+
+def _tg_greet(chat):
+    chat_id = chat.get("id")
+    if chat.get("type") in ("group", "supergroup"):
+        text = ("👋 Hello! I'm Athan, the class-notes bot. I'll post each class's notes here.\n\n"
+                f"Chat id: <code>{chat_id}</code>\n"
+                "Type /help to see what I can do.")
+    else:
+        text = ("👋 Hello! I'm Athan, the class-notes bot.\n"
+                "Type /help to see what I can do.")
+    telegram_send_message(chat_id, text)
+
+
+def telegram_send_history(chat_id, args):
+    limit = 10
+    if args:
+        try:
+            limit = max(1, min(20, int(args[0])))
+        except ValueError:
+            pass
+    conn = db()
+    try:
+        rows = conn.execute(
+            "SELECT id,title,subject,started_at,created_at FROM sessions "
+            "WHERE structured_json IS NOT NULL AND structured_json != '' "
+            "ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+    finally:
+        conn.close()
+    if not rows:
+        telegram_send_message(chat_id, "No stored notes yet.")
+        return
+    esc = html_mod.escape
+    lines = [f"📚 <b>Notes history</b> · {len(rows)} most recent", ""]
+    for i, r in enumerate(rows, 1):
+        title = esc((r["title"] or "Class notes")[:80])
+        when = [f"saved {_tg_ts(r['created_at'])} UTC"]
+        if r["started_at"]:
+            when.insert(0, f"class {_tg_ts(r['started_at'])}")
+        lines.append(f"{i}. <b>{title}</b>")
+        if r["subject"]:
+            lines.append(f"   {esc(r['subject'])}")
+        lines.append(f"   {' · '.join(when)}")
+        lines.append(f"   <code>{r['id'][:8]}</code> · .md")
+    lines += ["", "Send /notes &lt;id&gt; for the .md file, or /latest."]
+    telegram_send_message(chat_id, _tg_fit(lines))
+
+
+def telegram_send_notes(chat_id, args):
+    """Send one session's notes as a .md document (by id prefix, or latest)."""
+    reply, sid, row = None, None, None
+    conn = db()
+    try:
+        if args:
+            prefix = re.sub(r"[^0-9a-fA-F]", "", args[0]).lower()
+            if not prefix:
+                reply = "Usage: /notes &lt;id&gt; (see /history)"
+            else:
+                rows = conn.execute(
+                    "SELECT id FROM sessions WHERE lower(id) LIKE ? "
+                    "ORDER BY created_at DESC LIMIT 2", (prefix + "%",)).fetchall()
+                if not rows:
+                    reply = f"No session matches <code>{prefix}</code>."
+                elif len(rows) > 1:
+                    ids = ", ".join(f"<code>{r['id'][:8]}</code>" for r in rows)
+                    reply = f"Ambiguous id; matches {ids}. Use more characters."
+                else:
+                    sid = rows[0]["id"]
+        else:
+            latest = conn.execute(
+                "SELECT id FROM sessions WHERE structured_json IS NOT NULL "
+                "AND structured_json != '' ORDER BY created_at DESC LIMIT 1").fetchone()
+            if latest is None:
+                reply = "No stored notes yet."
+            else:
+                sid = latest["id"]
+        if sid:
+            row = conn.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
+    finally:
+        conn.close()
+    if reply:
+        telegram_send_message(chat_id, reply)
+        return
+    session = row_to_dict(row)
+    structured = session.get("structured") or {}
+    md = structured.get("markdown") or notes_to_markdown(structured, session)
+    name = re.sub(r"[^\w\-.]+", "-",
+                  structured.get("title") or session.get("title") or "notes").strip("-")[:60] or "notes"
+    day = _tg_ts(session.get("started_at") or session.get("created_at"))[:10]
+    filename = f"{name}-{day}.md" if day else f"{name}.md"
+    telegram_send_document_file(chat_id, filename, md.encode("utf-8"), "text/markdown")
+
+
+def telegram_handle_command(chat, text):
+    chat_id = chat.get("id")
+    parts = text.split()
+    cmd = parts[0].split("@")[0].lower()
+    args = parts[1:]
+    if cmd in ("/start", "/help"):
+        telegram_send_message(chat_id, _tg_help_text(chat))
+    elif cmd == "/chatid":
+        telegram_send_message(chat_id, f"Chat id: <code>{chat_id}</code>")
+    elif not _tg_allowed_chat(chat_id):
+        telegram_send_message(
+            chat_id, "⛔ This isn't the classroom chat configured on the Athan server, "
+                     "so I can't share notes here.")
+    elif cmd in ("/history", "/files", "/list", "/docs"):
+        telegram_send_history(chat_id, args)
+    elif cmd in ("/notes", "/get", "/md"):
+        telegram_send_notes(chat_id, args)
+    elif cmd == "/latest":
+        telegram_send_notes(chat_id, [])
+    elif cmd == "/pdf":
+        telegram_send_message(
+            chat_id, "PDF is made in the Athan web UI (open the notes → print → Save as PDF). "
+                     "I can send the .md file here: /notes &lt;id&gt;.")
+    else:
+        telegram_send_message(chat_id, "Unknown command. /help lists what I can do.")
+
+
+def telegram_handle_update(update):
+    """Handle one Telegram update: bot added to a chat, or a command message."""
+    my = update.get("my_chat_member")
+    if isinstance(my, dict):
+        chat = my.get("chat") or {}
+        telegram_record_chat(chat)
+        old = (my.get("old_chat_member") or {}).get("status") or ""
+        new = (my.get("new_chat_member") or {}).get("status") or ""
+        if new in ("member", "administrator") and old not in ("member", "administrator", "creator"):
+            _tg_greet(chat)
+        return
+    msg = update.get("message") or update.get("channel_post") or update.get("edited_message") or {}
+    chat = msg.get("chat") or {}
+    if chat:
+        telegram_record_chat(chat)
+    text = (msg.get("text") or "").strip()
+    if text.startswith("/"):
+        telegram_handle_command(chat, text)
+
+
+def telegram_handle_update_safe(update):
+    try:
+        telegram_handle_update(update)
+    except Exception as e:
+        print(f"Telegram update handling failed: {e}", flush=True)
+
+
+def telegram_webhook_url():
+    """Where Telegram should POST updates.
+
+    TELEGRAM_WEBHOOK_URL wins; on Railway the public domain is injected as
+    RAILWAY_PUBLIC_DOMAIN, so the webhook registers itself.
+    """
+    url = (os.environ.get("TELEGRAM_WEBHOOK_URL") or "").strip()
+    if url:
+        return url.rstrip("/")
+    domain = (os.environ.get("RAILWAY_PUBLIC_DOMAIN") or "").strip()
+    if domain:
+        return f"https://{domain}/api/telegram/update"
+    return ""
+
+
+def telegram_ensure_webhook():
+    """Register the webhook so the bot receives joins and commands."""
+    if not os.environ.get("TELEGRAM_BOT_TOKEN"):
+        return {"status": "skipped", "detail": "TELEGRAM_BOT_TOKEN is not set"}
+    url = telegram_webhook_url()
+    if not url:
+        return {"status": "skipped",
+                "detail": "set TELEGRAM_WEBHOOK_URL (or deploy with a public domain); "
+                          "for local dev use TELEGRAM_POLLING=1"}
+    payload = {"url": url,
+               "allowed_updates": ["message", "channel_post", "my_chat_member"]}
+    secret = os.environ.get("TELEGRAM_WEBHOOK_SECRET")
+    if secret:
+        payload["secret_token"] = secret
+    telegram_api("setWebhook", payload, timeout=20)
+    return {"status": "ok", "url": url}
+
+
+def telegram_poll_loop():
+    """Long-poll getUpdates when TELEGRAM_POLLING=1 (local dev, no public URL).
+
+    Uses the same handler as the webhook. Telegram allows only one of webhook
+    or getUpdates, so enabling polling deletes any registered webhook first.
+    """
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    if not token:
+        return
+    try:
+        telegram_api("deleteWebhook", {"drop_pending_updates": False})
+    except Exception as e:
+        print(f"Telegram polling: deleteWebhook failed ({e})", flush=True)
+    offset = None
+    allowed = urllib.parse.quote(json.dumps(["message", "channel_post", "my_chat_member"]))
+    while True:
+        query = f"timeout=25&allowed_updates={allowed}"
+        if offset is not None:
+            query += f"&offset={offset}"
+        try:
+            resp = http_json(f"{telegram_base()}/bot{token}/getUpdates?{query}", timeout=40)
+            for upd in resp.get("result") or []:
+                offset = int(upd.get("update_id") or 0) + 1
+                telegram_handle_update_safe(upd)
+        except Exception as e:
+            print(f"Telegram polling error: {e}", flush=True)
+            time.sleep(5)
+
+
+def telegram_bot_setup():
+    """Startup (best effort): register the command menu, then webhook or polling."""
+    if not os.environ.get("TELEGRAM_BOT_TOKEN"):
+        return
+    try:
+        telegram_api("setMyCommands", {"commands": TELEGRAM_COMMANDS})
+    except Exception as e:
+        print(f"Telegram setMyCommands failed: {e}", flush=True)
+    if os.environ.get("TELEGRAM_POLLING") in ("1", "true", "True"):
+        print("Telegram: polling for updates (TELEGRAM_POLLING=1)", flush=True)
+        telegram_poll_loop()
+        return
+    try:
+        print(f"Telegram webhook: {telegram_ensure_webhook()}", flush=True)
+    except Exception as e:
+        print(f"Telegram webhook setup failed: {e}", flush=True)
+
+
 def fire_agent_webhook(session, structured, notion):
     url = os.environ.get("AGENT_WEBHOOK_URL")
     if not url:
@@ -1101,6 +1384,30 @@ def _finish_session(session_id, structured, notion, delivery, errors):
 
 
 # --------------------------------------------------------------------- routes
+# Simple in-process rate limiting (per client IP, fixed window). Defence in
+# depth against password guessing and abuse of the expensive AI/ASR
+# endpoints; behind Railway's proxy the IP comes from X-Forwarded-For when
+# present, else the socket peer. Limits are generous for real classroom use
+# (segments are transcribed every ~30s, one /structure per recording).
+_RATE_LOCK = threading.Lock()
+_RATE_HITS = {}  # key -> [epoch seconds]
+
+
+def _rate_record(key, limit, window=60):
+    """Record one hit; return True when the limit is exceeded."""
+    now = time.time()
+    with _RATE_LOCK:
+        hits = [t for t in _RATE_HITS.get(key, []) if now - t < window]
+        hits.append(now)
+        _RATE_HITS[key] = hits
+        return len(hits) > limit
+
+
+def _rate_reset(key):
+    with _RATE_LOCK:
+        _RATE_HITS.pop(key, None)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print(f"{self.command} {self.path} - {fmt % args}", flush=True)
@@ -1115,10 +1422,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Max-Age", "600")
 
-    def _json(self, obj, status=200):
+    def _json(self, obj, status=200, extra_headers=None):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self._cors()
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -1137,6 +1446,34 @@ class Handler(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization") or ""
         return hmac.compare_digest(given, token) or \
             hmac.compare_digest(auth, f"Bearer {token}")
+
+    def _client_ip(self):
+        xff = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        return xff or (self.client_address[0] if self.client_address else "?")
+
+    def _send_unauthorized(self):
+        if _rate_record(f"authfail:{self._client_ip()}", 10, 60):
+            self._json({"error": "too many failed attempts — try again in a minute"},
+                       429, {"Retry-After": "60"})
+        else:
+            self._json({"error": "unauthorized"}, 401)
+
+    def _require_auth(self):
+        """True if authorized (resets the failure counter); otherwise sends
+        401, or 429 after >10 failures in a minute from this IP."""
+        if self._authorized():
+            _rate_reset(f"authfail:{self._client_ip()}")
+            return True
+        self._send_unauthorized()
+        return False
+
+    def _limited(self, name, limit, window=60):
+        """True (and a 429 sent) when this IP exceeds `limit` hits/window."""
+        if _rate_record(f"{name}:{self._client_ip()}", limit, window):
+            self._json({"error": "rate limit exceeded — slow down"},
+                       429, {"Retry-After": str(window)})
+            return True
+        return False
 
     def do_GET(self):
         parts = [p for p in self.path.split("/") if p]
@@ -1160,7 +1497,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
         elif parts and parts[0] == "api" and not self._authorized():
             # Transcripts are personal data: /api/* GETs need the token too.
-            self._json({"error": "unauthorized"}, 401)
+            self._send_unauthorized()
         elif parts == ["api", "telegram", "chats"]:
             try:
                 chats, current = telegram_discover_chats()
@@ -1169,6 +1506,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": str(e)}, 502)
         elif parts == ["api", "telegram", "groups"]:
             self._json(telegram_groups())
+        elif parts == ["api", "telegram", "webhook"]:
+            try:
+                self._json(telegram_api("getWebhookInfo"))
+            except Exception as e:
+                self._json({"error": str(e)}, 502)
         elif parts == ["api", "sessions"]:
             conn = db()
             try:
@@ -1232,16 +1574,49 @@ class Handler(BaseHTTPRequestHandler):
             structured["cleaned_text"] = ""
         self._json(structured)
 
+    def _handle_telegram_update(self):
+        """Telegram webhook: authenticated by Telegram's secret header, not
+        API_TOKEN (Telegram cannot send our bearer token)."""
+        if self._limited("telegram-update", 300, 60):
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 1024 * 1024:
+            self._json({"error": f"bad payload size: {length}"}, 400)
+            return
+        secret = os.environ.get("TELEGRAM_WEBHOOK_SECRET")
+        if secret:
+            given = self.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
+            if not hmac.compare_digest(given, secret):
+                self._json({"error": "unauthorized"}, 401)
+                return
+        try:
+            update = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            self._json({"error": "invalid JSON"}, 400)
+            return
+        # Answer fast (Telegram retries slow webhooks); work in the background.
+        threading.Thread(target=telegram_handle_update_safe,
+                         args=(update,), daemon=True).start()
+        self._json({"ok": True})
+
     def do_POST(self):
-        # UI endpoints (no stored data involved): raw WAV in, notes out.
+        # Telegram webhook (greeting on group join, /history, /notes, ...).
+        if self.path == "/api/telegram/update":
+            self._handle_telegram_update()
+            return
+        # Expensive endpoints (ASR quota, LLM quota): authenticated when
+        # API_TOKEN is set, and rate-limited per IP either way.
         if self.path == "/transcribe":
+            if self._limited("transcribe", 120, 60) or not self._require_auth():
+                return
             self._handle_transcribe()
             return
         if self.path == "/structure":
+            if self._limited("structure", 60, 60) or not self._require_auth():
+                return
             self._handle_structure()
             return
-        if not self._authorized():
-            self._json({"error": "unauthorized"}, 401)
+        if not self._require_auth():
             return
         parts = [p for p in self.path.split("/") if p]
         length = int(self.headers.get("Content-Length") or 0)
@@ -1259,6 +1634,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 self._json(telegram_save_chat(chat_id))
+            except Exception as e:
+                self._json({"error": str(e)}, 502)
+        elif self.path == "/api/telegram/webhook":
+            try:
+                self._json(telegram_ensure_webhook())
             except Exception as e:
                 self._json({"error": str(e)}, 502)
         elif self.path == "/api/telegram/test":
@@ -1333,6 +1713,9 @@ def main():
     print(f"  LLM: {'configured' if (os.environ.get('LLM_API_KEY') or os.environ.get('OPENAI_API_KEY')) else 'fallback (set LLM_API_KEY)'} | "
           f"Notion: {'configured' if os.environ.get('NOTION_TOKEN') else 'off'} | "
           f"Telegram: {'configured' if os.environ.get('TELEGRAM_BOT_TOKEN') else 'off'}", flush=True)
+    # Register the bot's command menu and start receiving updates (webhook
+    # on Railway, polling when TELEGRAM_POLLING=1). Best effort, off-thread.
+    threading.Thread(target=telegram_bot_setup, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

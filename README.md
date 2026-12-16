@@ -171,6 +171,9 @@ Postgres). Endpoints:
 | `GET /api/sessions` | list stored sessions |
 | `GET /api/sessions/{id}` | full session incl. structured notes + delivery status |
 | `POST /api/sessions/{id}/process` | re-run cleanup + structuring/delivery |
+| `POST /api/telegram/update` | Telegram webhook: bot updates (join greeting, `/history`, `/notes`, …); verified by `X-Telegram-Bot-Api-Secret-Token`, not `API_TOKEN` |
+| `GET /api/telegram/webhook` | current Telegram webhook registration (`getWebhookInfo`) |
+| `POST /api/telegram/webhook` | (re)register the webhook (auto-registered on Railway at startup) |
 
 Processing pipeline per session: **transcript clean-up** (LLM fixes ASR
 errors — misheard words, split Burmese syllables — while preserving
@@ -185,7 +188,10 @@ Telegram message → optional agent webhook. Every external step is skipped
 gracefully when its env vars are unset, and per-step status is recorded on
 the session. Re-uploads of the same session are deduplicated (no duplicate
 Notion pages or Telegram messages). All `/api/*` endpoints require the
-`API_TOKEN` when one is set, including GETs.
+`API_TOKEN` when one is set, including GETs. The UI endpoints `/transcribe`
+and `/structure` require it too, and everything is rate-limited per IP
+(auth failures: 10/min → 429; transcribe: 120/min; structure: 60/min;
+Telegram webhook: 300/min).
 
 ### Deploy on Railway
 
@@ -219,6 +225,9 @@ Setup from scratch:
 | `NOTION_TOKEN`, `NOTION_PARENT_PAGE_ID` | optional | create the structured notes page in Notion |
 | `NOTION_VIA_MCP=1` | optional | create the Notion page through the official Notion MCP server (`@notionhq/notion-mcp-server` over stdio) instead of REST; falls back to REST on failure |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | optional | post the summary into the classroom group |
+| `TELEGRAM_WEBHOOK_SECRET` | optional | secret Telegram must send with every webhook update (recommended; passed to `setWebhook`) |
+| `TELEGRAM_WEBHOOK_URL` | optional | override the webhook URL; default on Railway is `https://$RAILWAY_PUBLIC_DOMAIN/api/telegram/update` |
+| `TELEGRAM_POLLING` | optional | `1` = receive bot updates by long polling instead of a webhook (local dev, no public URL) |
 | `AGENT_WEBHOOK_URL` | optional | POST the processed session to your own AI agent |
 | `AGENT_OWNS_DELIVERY=1` | optional | let that agent own Notion + Telegram (built-ins skipped, no duplicates) |
 
@@ -233,8 +242,18 @@ Setup from scratch:
 1. Talk to **@BotFather** → `/newbot` → copy the token (`TELEGRAM_BOT_TOKEN`).
 2. Add the bot to your classroom group. Get the group chat ID by messaging
    the group, then calling `https://api.telegram.org/bot<TOKEN>/getUpdates`
-   and reading `message.chat.id` (groups look like `-100…`).
-3. Set `TELEGRAM_CHAT_ID` to that ID.
+   and reading `message.chat.id` (groups look like `-100…`). With the bot
+   running you can also just type `/chatid` in the group.
+3. Set `TELEGRAM_CHAT_ID` to that ID (or save it from the web UI's Telegram panel).
+4. Bot commands: when the server starts with a bot token it registers its
+   command menu (`/history`, `/notes`, `/latest`, `/chatid`, `/help`) and
+   receives updates. When the bot is added to a group it says hello and prints
+   the chat id; `/history` lists every stored set of notes (.md) with its
+   class and saved timestamps, `/notes <id>` resends one as a `.md` file, and
+   `/latest` sends the most recent. Retrieval commands only work in the
+   configured classroom chat. PDFs are made in the web UI (print → Save as PDF).
+   On Railway the webhook registers itself from `RAILWAY_PUBLIC_DOMAIN`; locally
+   run the server with `TELEGRAM_POLLING=1` instead (no public URL needed).
 
 ### Notion via MCP
 

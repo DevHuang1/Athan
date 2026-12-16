@@ -7,10 +7,12 @@ Run with the raj-venv interpreter:
     raj-venv/bin/python raj-live/server.py [--port 8765]
 """
 import argparse
+import hmac
 import json
 import os
 import sys
 import tempfile
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,6 +33,19 @@ except Exception:
 
 session = None
 load_seconds = None
+
+# Per-IP fixed-window rate limiting (same scheme as server/server.py).
+_RATE_LOCK = threading.Lock()
+_RATE_HITS = {}
+
+
+def _rate_record(key, limit, window=60):
+    now = time.time()
+    with _RATE_LOCK:
+        hits = [t for t in _RATE_HITS.get(key, []) if now - t < window]
+        hits.append(now)
+        _RATE_HITS[key] = hits
+        return len(hits) > limit
 
 
 def load_model():
@@ -54,6 +69,34 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _client_ip(self):
+        xff = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        return xff or (self.client_address[0] if self.client_address else "?")
+
+    def _authorized(self):
+        # Local dev: open unless API_TOKEN is set (same value the UI sends).
+        token = os.environ.get("API_TOKEN")
+        if not token:
+            return True
+        given = self.headers.get("X-API-Key") or ""
+        auth = self.headers.get("Authorization") or ""
+        return hmac.compare_digest(given, token) or \
+            hmac.compare_digest(auth, f"Bearer {token}")
+
+    def _guard(self):
+        """Auth + rate limit for /transcribe and /structure."""
+        limit = 120 if self.path == "/transcribe" else 60
+        if _rate_record(f"{self.path}:{self._client_ip()}", limit, 60):
+            self._json({"error": "rate limit exceeded — slow down"}, 429)
+            return False
+        if not self._authorized():
+            if _rate_record(f"authfail:{self._client_ip()}", 10, 60):
+                self._json({"error": "too many failed attempts — try again in a minute"}, 429)
+            else:
+                self._json({"error": "unauthorized"}, 401)
+            return False
+        return True
 
     def do_GET(self):
         if self.path in ("/", "/index.html"):
@@ -115,6 +158,8 @@ class Handler(BaseHTTPRequestHandler):
         self._json(structured)
 
     def do_POST(self):
+        if self.path in ("/structure", "/transcribe") and not self._guard():
+            return
         if self.path == "/structure":
             self._handle_structure()
             return

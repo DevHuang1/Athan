@@ -3,6 +3,12 @@
 Dependency-free Python service: stores class transcripts, structures them
 into notes, creates a Notion page, and posts to Telegram.
 
+The Telegram bot also receives updates: it greets a group when added and
+answers `/history`, `/notes`, `/latest`, `/chatid`, `/help`. On Railway the
+webhook registers itself from `RAILWAY_PUBLIC_DOMAIN`; for local dev set
+`TELEGRAM_POLLING=1` (long polling, no public URL needed). Set
+`TELEGRAM_WEBHOOK_SECRET` to have Telegram sign every webhook request.
+
 ## Run locally
 
 ```bash

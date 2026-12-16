@@ -227,7 +227,7 @@
   <section class="card" aria-label="Class settings">
     <div class="transcript-head">
       <h2>Class settings</h2>
-      <span class="counts">Saved on this Mac. With a server URL, stopping a recording uploads it automatically.</span>
+      <span class="counts">Saved on this Mac.</span>
     </div>
     <div class="settings-grid">
       <label class="field">Subject
@@ -242,12 +242,6 @@
       <label class="field">Send to group
         <select id="groupSelect"><option value="">Default group (set on server)</option></select>
       </label>
-      <label class="field wide">Athan server URL
-        <input type="text" id="serverUrlInput" placeholder="https://your-app.up.railway.app" autocomplete="off">
-      </label>
-      <label class="field wide">API token
-        <input type="password" id="apiTokenInput" placeholder="Same value as the server's API_TOKEN" autocomplete="off">
-      </label>
     </div>
   </section>
 
@@ -255,11 +249,21 @@
     <div class="transcript-head">
       <h2>Telegram bot</h2>
       <span class="counts" id="tgStatus">Invite the bot to your classroom group, then find it here.</span>
-      <span class="spacer"></span>
-      <button class="btn" id="tgFindBtn" type="button">Find group chats</button>
-      <button class="btn" id="tgTestBtn" type="button" disabled>Send test message</button>
     </div>
-    <div class="ai-chips" id="tgChats"></div>
+    <div class="settings-grid">
+      <label class="field wide" id="serverUrlField">Athan server URL
+        <input type="text" id="serverUrlInput" placeholder="https://your-app.up.railway.app" autocomplete="off">
+      </label>
+      <label class="field wide">Server password
+        <input type="password" id="apiTokenInput" placeholder="Password (API_TOKEN) set on the server" autocomplete="off">
+      </label>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+      <button class="btn" id="tgFindBtn" type="button">Find group chats</button>
+      <button class="btn" id="tgTestBtn" type="button">Send test message</button>
+      <span class="counts" id="tgHint" style="align-self:center;">Enter the server password above, then Find or Send test.</span>
+    </div>
+    <div class="ai-chips" id="tgChats" style="margin-top:10px;"></div>
   </section>
 
   <section class="card" aria-label="Transcript">
@@ -466,8 +470,12 @@ async function transcribeBlob(blob, label) {
   maybeScroll();
   const t0 = performance.now();
   try {
-    const res = await fetch("/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: blob });
+    const th = { "Content-Type": "audio/wav" };
+    const tok = apiTokenInput.value.trim();
+    if (tok) th.Authorization = "Bearer " + tok;
+    const res = await fetch("/transcribe", { method: "POST", headers: th, body: blob });
     const data = await res.json();
+    if (res.status === 401) throw new Error("wrong server password — enter it in the Telegram bot panel above");
     if (!res.ok) throw new Error(data.error || ("server error " + res.status));
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     p.classList.remove("pending");
@@ -767,10 +775,11 @@ async function summarizeWithAi() {
   try {
     const res = await fetch("/structure", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders(),
       body: JSON.stringify({ text: text, title: "Live test session", subject: "" }),
     });
     const data = await res.json();
+    if (res.status === 401) throw new Error("wrong server password — enter it in the Telegram bot panel above");
     if (!res.ok) throw new Error(data.error || ("server error " + res.status));
     lastAi = data;
     renderAi(data);
@@ -861,7 +870,8 @@ function maybeAutoSummarize() {
   // formatted notes (panel stays hidden while structuring runs).
   if (!transcriptParts.join("").trim()) return;
   // Upload for storage + Telegram only when the server can authenticate.
-  // (Hosted UI without a saved token still gets AI notes via /structure.)
+  // (Hosted UI without a saved token falls back to /structure, which now
+  // also needs the server password when one is set on the server.)
   if (serverUrl() && (!hostedOnAthan || apiTokenInput.value.trim())) uploadAndTrack();
   else summarizeWithAi();
 }
@@ -926,17 +936,28 @@ function authGetHeaders() {
 }
 async function tgJson(path, body) {
   const base = serverUrl();
-  if (!base) throw new Error("set the Athan server URL in Class settings first");
+  if (!base) throw new Error("enter the Athan server URL above first");
   const res = await fetch(base + path, {
     method: body === undefined ? "GET" : "POST",
     headers: body === undefined ? authGetHeaders() : authHeaders(),
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json();
-  if (res.status === 401) throw new Error("unauthorized — paste your API token in Class settings");
+  if (res.status === 401) throw new Error("wrong server password — check Server password above");
   if (!res.ok) throw new Error(data.error || ("server error " + res.status));
   return data;
 }
+function tgRefreshHint() {
+  const hint = document.getElementById("tgHint");
+  if (!hint) return;
+  const hasPw = !!apiTokenInput.value.trim();
+  if (!tgFindBtn.disabled) tgTestBtn.disabled = false; // sendable; server checks the password
+  hint.textContent = hasPw
+    ? "Password saved on this Mac. Find or Send test now works."
+    : "Enter the server password above, then Find or Send test.";
+}
+apiTokenInput.addEventListener("input", tgRefreshHint);
+serverUrlInput.addEventListener("input", tgRefreshHint);
 async function tgFind() {
   tgStatus.textContent = "Looking for groups…";
   tgChats.innerHTML = "";
@@ -1002,10 +1023,16 @@ fetch("/health").then((r) => r.json()).then((h) => {
     aiStatusEl.textContent = aiConfigured
       ? "AI notes appear automatically here when recording stops."
       : "No AI key configured — set LLM_API_KEY in .env for AI notes (fallback otherwise).";
+    if (hostedOnAthan) {
+      const f = document.getElementById("serverUrlField");
+      if (f) f.style.display = "none"; // same-origin: no URL needed
+    }
     if (hostedOnAthan && h.telegram === false) {
       tgFindBtn.disabled = true;
+      tgTestBtn.disabled = true;
       tgStatus.textContent = "Bot token not set on the server (Railway → athan-server → TELEGRAM_BOT_TOKEN).";
     }
+    tgRefreshHint();
     loadGroups();
   } else {
     setStatus("Server starting…", "Waiting for the model to load.");
@@ -1016,7 +1043,7 @@ fetch("/health").then((r) => r.json()).then((h) => {
   serverPill.classList.add("down");
   serverPillText.textContent = "Server unreachable";
 });
-
+tgRefreshHint();
 updateCounts();
 </script>
 </body>
