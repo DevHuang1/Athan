@@ -11,3 +11,6 @@ server/data/
 
 # Model weights are large; keep them out of git but inside this folder when moving machines
 model/Raj-1.7B/
+
+# Project-local Windows runtime
+/tools/llama.cpp/
