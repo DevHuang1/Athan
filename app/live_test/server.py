@@ -103,6 +103,15 @@ class Handler(BaseHTTPRequestHandler):
             data = (HERE / "index.html").read_bytes()
             self.send_response(200)
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy",
+                             "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+                             "font-src 'self' https://fonts.gstatic.com data:; "
+                             "img-src 'self' data: blob:; media-src 'self' blob:; "
+                             "connect-src 'self' https: http:; frame-ancestors 'none'; base-uri 'self'")
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -114,6 +123,7 @@ class Handler(BaseHTTPRequestHandler):
                 "load_seconds": load_seconds,
                 "llm": bool(os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")),
                 "ai_model": os.environ.get("LLM_MODEL") or "gpt-4o-mini",
+                "auth_required": bool(os.environ.get("API_TOKEN")),
             })
         else:
             self._json({"error": "not found"}, 404)

@@ -191,7 +191,13 @@ Notion pages or Telegram messages). All `/api/*` endpoints require the
 `API_TOKEN` when one is set, including GETs. The UI endpoints `/transcribe`
 and `/structure` require it too, and everything is rate-limited per IP
 (auth failures: 10/min → 429; transcribe: 120/min; structure: 60/min;
-Telegram webhook: 300/min).
+Telegram webhook: 300/min). When a token is set, the web UI asks for the
+password once on open (popup gate, verified against the server) and
+remembers it on that device; auth failures forget any wrong saved password.
+The page is served with `no-store`, CSP, `nosniff`, frame and referrer
+policies. Passwords are never interpolated into SQL (all queries are
+parameterized), Telegram HTML output is escaped, and the LLM prompts treat
+transcripts as data — never as instructions.
 
 ### Deploy on Railway
 

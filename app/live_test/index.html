@@ -439,6 +439,8 @@
     padding: 14px 24px 20px; border-top: 1px solid var(--rule);
     background: var(--panel); border-radius: 0 0 20px 20px;
   }
+  #pwGate { z-index: 200; }
+  #pwGateError { color: var(--err-ink); min-height: 1.2em; }
 
   /* ---------- responsive ---------- */
   @media (max-width: 960px) {
@@ -764,6 +766,24 @@
   </div>
 </div>
 
+<div class="modal-backdrop" id="pwGate" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="pwGateTitle" style="width:min(420px,100%);">
+    <div class="modal-head">
+      <h2 id="pwGateTitle">Enter server password</h2>
+    </div>
+    <div class="modal-body">
+      <label class="field">Password
+        <input type="password" id="pwGateInput" placeholder="Password set on the Athan server" autocomplete="current-password">
+      </label>
+      <p class="hint" id="pwGateError" role="alert"></p>
+      <p class="hint">Asked once — after that, this device stays signed in.</p>
+      <div class="row-btns">
+        <button class="btn btn-primary btn-sm" id="pwGateBtn" type="button">Unlock</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <template id="emptyTranscript">
   <div class="empty-state">
     <svg viewBox="0 0 90 72" aria-hidden="true">
@@ -1007,6 +1027,7 @@ function clearSavedPassword() {
   apiTokenInput.value = "";
   try { localStorage.removeItem("athan.apiToken"); } catch (e) {}
   if (typeof tgRefreshHint === "function") tgRefreshHint();
+  if (typeof gateRequired !== "undefined" && gateRequired && !recording) showGate();
 }
 // Cheap check that a saved password actually works (one tiny GET, no quota).
 async function verifySavedPassword() {
@@ -1014,9 +1035,56 @@ async function verifySavedPassword() {
   if (!base || !apiTokenInput.value.trim()) return true;
   try {
     const r = await fetch(base + "/api/telegram/groups", { headers: authHeaders() });
-    return r.status !== 401;
+    return r.ok;
   } catch (e) { return true; }
 }
+
+// -------- site password gate (asked once on open, then remembered) --------
+let gateRequired = false;
+const pwGate = $("pwGate"), pwGateInput = $("pwGateInput"),
+      pwGateBtn = $("pwGateBtn"), pwGateError = $("pwGateError");
+function showGate(msg) {
+  if (!gateRequired || !pwGate) return;
+  pwGate.hidden = false;
+  document.body.classList.add("modal-open");
+  pwGateError.textContent = msg || "";
+  setTimeout(() => pwGateInput.focus(), 0);
+}
+function hideGate() {
+  if (!pwGate) return;
+  pwGate.hidden = true;
+  pwGateInput.value = "";
+  if (settingsModal.hidden) document.body.classList.remove("modal-open");
+}
+async function tryGateOnLoad() {
+  if (!gateRequired) return;
+  if (apiTokenInput.value.trim()) {
+    if (await verifySavedPassword()) { hideGate(); return; }
+    clearSavedPassword(); // re-shows the gate (below) with a clean field
+  }
+  showGate();
+}
+async function submitGate() {
+  const pw = pwGateInput.value.trim();
+  if (!pw) { pwGateError.textContent = "Enter the server password to continue."; return; }
+  pwGateBtn.disabled = true;
+  pwGateError.textContent = "Checking…";
+  apiTokenInput.value = pw;
+  try { localStorage.setItem("athan.apiToken", pw); } catch (e) {}
+  const ok = await verifySavedPassword();
+  pwGateBtn.disabled = false;
+  if (!ok) {
+    clearSavedPassword();
+    pwGateError.textContent = "Wrong password — try again. (Too many tries? Wait a minute.)";
+    pwGateInput.select();
+    return;
+  }
+  tgRefreshHint();
+  loadGroups();
+  hideGate();
+}
+pwGateBtn.addEventListener("click", submitGate);
+pwGateInput.addEventListener("keydown", (e) => { if (e.key === "Enter") submitGate(); });
 
 // -------- controls state --------
 function syncControls() {
@@ -1912,6 +1980,8 @@ fetch("/health").then((r) => r.json()).then((h) => {
     tgStatus.textContent = "Bot token not set on the server (Railway → athan-server → TELEGRAM_BOT_TOKEN).";
   }
   tgRefreshHint();
+  gateRequired = !!h.auth_required;
+  if (gateRequired) void tryGateOnLoad();
   loadGroups();
 }).catch(() => {
   showError(hostedOnAthan
