@@ -1,0 +1,629 @@
+#!/usr/bin/env python3
+"""Athan server (Railway).
+
+Receives a class transcript from the local capture app, stores it, then:
+  1. structures it into notes (LLM API if configured, else extractive fallback)
+  2. creates a structured Notion page (Notion REST API; swap point for Notion MCP)
+  3. posts the summary to the classroom Telegram group
+  4. optionally fires AGENT_WEBHOOK_URL so an external AI agent (e.g. one wired
+     with the Notion MCP server) can take over steps 2-3 itself.
+
+Stdlib only — no pip dependencies. Storage is SQLite under DATA_DIR
+(mount a Railway Volume there for persistence).
+"""
+import argparse
+import hashlib
+import hmac
+import html as html_mod
+import json
+import os
+import re
+import shlex
+import sqlite3
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+DATA_DIR = Path(os.environ.get("DATA_DIR", Path(__file__).resolve().parent / "data"))
+DB_PATH = DATA_DIR / "athan.db"
+# Older Athan DBs used raj.db; adopt one if present (fresh Railway volumes
+# start empty, so this only matters for local data).
+if not DB_PATH.exists() and (DATA_DIR / "raj.db").exists():
+    DB_PATH = DATA_DIR / "raj.db"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    title TEXT, subject TEXT, class_group TEXT, started_at TEXT,
+    duration_sec REAL, transcript_text TEXT, segments_json TEXT,
+    status TEXT, structured_json TEXT, notion_page_id TEXT, notion_url TEXT,
+    telegram_sent INTEGER DEFAULT 0, agent_webhook_sent INTEGER DEFAULT 0,
+    error TEXT, created_at TEXT, updated_at TEXT,
+    client_session_id TEXT, fingerprint TEXT
+)
+"""
+# Indexes are created in db() AFTER column migration, so pre-existing DBs
+# (whose table lacks the new columns) don't fail on index creation.
+INDEXES = """
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_fingerprint
+    ON sessions(fingerprint) WHERE fingerprint IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_client_id
+    ON sessions(client_session_id) WHERE client_session_id IS NOT NULL;
+"""
+
+
+def db():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute(SCHEMA)
+    # Migrations for DBs created before client_session_id/fingerprint existed.
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
+    for col in ("client_session_id", "fingerprint"):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE sessions ADD COLUMN {col} TEXT")
+    conn.commit()
+    conn.executescript(INDEXES)
+    conn.commit()
+    return conn
+
+
+def row_to_dict(row):
+    if row is None:
+        return None
+    d = dict(row)
+    for k in ("segments_json", "structured_json"):
+        v = d.pop(k, None)
+        try:
+            d[k[:-5]] = json.loads(v) if v else ([] if k == "segments_json" else None)
+        except Exception:
+            d[k[:-5]] = v
+    return d
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def http_json(url, payload=None, headers=None, timeout=120):
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(url, data=data, method="POST" if data else "GET")
+    req.add_header("Content-Type", "application/json")
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")
+        raise RuntimeError(f"HTTP {e.code} from {url}: {body[:500]}") from e
+
+
+# ---------------------------------------------------------------- structuring
+_NOTES_SCHEMA = (
+    "Reply with ONLY a JSON object with keys: title (string), summary "
+    "(2-4 sentences), key_points (array of strings), topics (array of "
+    "strings), homework (array of strings), action_items (array of "
+    "strings), vocabulary (array of {term, note}), questions (array of "
+    "strings the teacher asked or left open).")
+_NOTES_SYSTEM = (
+    "You turn a class lecture transcript (mostly Burmese, some English) into "
+    "clean student notes. Preserve Burmese wording for key terms. " + _NOTES_SCHEMA)
+_CHUNK_SYSTEM = (
+    "You extract study notes from one chunk of a class lecture transcript "
+    "(mostly Burmese, some English). Preserve Burmese wording for key terms. "
+    "Reply with ONLY a JSON object with keys: summary (1-2 sentences), "
+    "key_points (array of strings), topics (array of strings), homework "
+    "(array of strings), action_items (array of strings), vocabulary "
+    "(array of {term, note}), questions (array of strings).")
+
+
+def _llm_chat(system, user, api_key, base, model):
+    payload = {
+        "model": model,
+        "temperature": 0.2,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+    }
+    resp = http_json(f"{base}/chat/completions", payload,
+                     {"Authorization": f"Bearer {api_key}"})
+    content = resp["choices"][0]["message"]["content"]
+    start, end = content.find("{"), content.rfind("}")
+    if start < 0 or end < 0:
+        raise RuntimeError("LLM did not return JSON")
+    return json.loads(content[start:end + 1])
+
+
+def _split_transcript(text, max_chars=7000):
+    """Split on line boundaries so a 45-min transcript fits the LLM context."""
+    chunks, cur = [], ""
+    for line in (text or "").splitlines():
+        if cur and len(cur) + len(line) + 1 > max_chars:
+            chunks.append(cur)
+            cur = line
+        else:
+            cur = f"{cur}\n{line}" if cur else line
+    if cur:
+        chunks.append(cur)
+    return chunks or [text or ""]
+
+
+def _norm_notes(data, session, method):
+    return {
+        "title": data.get("title") or session.get("title") or "Class notes",
+        "summary": data.get("summary") or "",
+        "key_points": [str(x) for x in data.get("key_points") or []],
+        "topics": [str(x) for x in data.get("topics") or []],
+        "homework": [str(x) for x in data.get("homework") or []],
+        "action_items": [str(x) for x in data.get("action_items") or []],
+        "vocabulary": [v for v in (data.get("vocabulary") or []) if isinstance(v, dict)],
+        "questions": [str(x) for x in data.get("questions") or []],
+        "method": method,
+    }
+
+
+def llm_structure(session):
+    api_key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    if not api_key:
+        return None
+    base = (os.environ.get("LLM_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
+    model = os.environ.get("LLM_MODEL") or "gpt-4o-mini"
+    transcript = session.get("transcript_text") or ""
+    chunks = _split_transcript(transcript)
+    head = f"Subject: {session.get('subject','')}\nTitle: {session.get('title','')}\n\n"
+    if len(chunks) == 1:
+        data = _llm_chat(_NOTES_SYSTEM, f"{head}Transcript:\n{chunks[0]}",
+                         api_key, base, model)
+        return _norm_notes(data, session, f"llm:{model}")
+    # Long period: extract per chunk, then consolidate the extracts.
+    extracts = []
+    for i, chunk in enumerate(chunks, 1):
+        part = _llm_chat(_CHUNK_SYSTEM, f"{head}Chunk {i}/{len(chunks)}:\n{chunk}",
+                         api_key, base, model)
+        extracts.append(_norm_notes(part, session, "chunk"))
+    joiner = "\n\n".join(
+        f"--- Extract {i} ---\n{json.dumps(e, ensure_ascii=False)}"
+        for i, e in enumerate(extracts, 1))
+    data = _llm_chat(
+        _NOTES_SYSTEM,
+        f"{head}The lecture was split into {len(chunks)} chunks; here are "
+        f"per-chunk extracts. Merge them into one coherent set of notes, "
+        f"de-duplicating repeated points:\n{joiner[:14000]}",
+        api_key, base, model)
+    return _norm_notes(data, session, f"llm:{model} (chunked x{len(chunks)})")
+
+
+def fallback_structure(session):
+    text = session.get("transcript_text") or ""
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?။])\s+", text) if s.strip()]
+    return {
+        "title": session.get("title") or "Class notes",
+        "summary": " ".join(sentences[:3]) or text[:600],
+        "key_points": sentences[:5],
+        "topics": [], "homework": [], "action_items": [],
+        "vocabulary": [], "questions": [],
+        "method": "extractive-fallback (set LLM_API_KEY for AI structuring)",
+    }
+
+
+# ------------------------------------------------------------------- delivery
+def _notion_blocks(structured, session):
+    def para(text):
+        return {"object": "block", "type": "paragraph",
+                "paragraph": {"rich_text": [{"type": "text", "text": {"content": str(text)[:2000]}}]}}
+
+    def heading(text):
+        return {"object": "block", "type": "heading_2",
+                "heading_2": {"rich_text": [{"type": "text", "text": {"content": str(text)[:2000]}}]}}
+
+    def bullets(items):
+        return [{"object": "block", "type": "bulleted_list_item",
+                 "bulleted_list_item": {"rich_text": [{"type": "text",
+                    "text": {"content": str(x)[:2000]}}]}} for x in items[:15]]
+
+    blocks = []
+    if structured.get("summary"):
+        blocks += [heading("Summary"), para(structured["summary"])]
+    for key, label in (("key_points", "Key points"), ("topics", "Topics"),
+                       ("homework", "Homework"), ("action_items", "Action items"),
+                       ("questions", "Open questions")):
+        items = structured.get(key) or []
+        if items:
+            blocks += [heading(label)] + bullets(items)
+    vocab = structured.get("vocabulary") or []
+    if vocab:
+        blocks += [heading("Vocabulary")] + bullets(
+            f"{v.get('term','')} — {v.get('note','')}" for v in vocab)
+    blocks += [heading("Full transcript (excerpt)"),
+               para((session.get("transcript_text") or "")[:1800]),
+               para(f"Stored on the Athan server as session {session['id']}.")]
+    return blocks
+
+
+def _notion_page_payload(session, structured, parent):
+    return {
+        "parent": {"type": "page_id", "page_id": parent},
+        "properties": {"title": [{"text": {"content": (structured.get("title") or session.get("title") or "Class notes")[:2000]}}]},
+        # Notion rejects >100 children per create; cap defensively.
+        "children": _notion_blocks(structured, session)[:100],
+    }
+
+
+def create_notion_page_via_mcp(session, structured, parent, token):
+    """Create the page through the official Notion MCP server over stdio.
+
+    Spawns NOTION_MCP_COMMAND (default: the npm package
+    @notionhq/notion-mcp-server, which authenticates with NOTION_TOKEN),
+    speaks MCP JSON-RPC (`initialize` -> `tools/call API-post-page`), and
+    returns the same {status,id,url} shape as the REST path. Requires Node
+    in the image (see Dockerfile). Any failure raises; the caller falls
+    back to the REST API.
+    """
+    cmd = shlex.split(os.environ.get("NOTION_MCP_COMMAND")
+                      or "npx -y @notionhq/notion-mcp-server")
+    env = {**os.environ, "NOTION_TOKEN": token}
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        def send(obj):
+            proc.stdin.write(json.dumps(obj) + "\n")
+            proc.stdin.flush()
+
+        def recv(want_id):
+            deadline = time.time() + 180
+            while time.time() < deadline:
+                line = proc.stdout.readline()
+                if not line:
+                    break
+                try:
+                    msg = json.loads(line)
+                except Exception:
+                    continue  # tolerate stray log lines on stdout
+                if msg.get("id") == want_id:
+                    return msg
+            raise RuntimeError("Notion MCP server timed out / exited")
+
+        send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2024-11-05", "capabilities": {},
+            "clientInfo": {"name": "athan", "version": "1.0"}}})
+        recv(1)
+        send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        send({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "API-post-page",
+            "arguments": _notion_page_payload(session, structured, parent)}})
+        resp = recv(2)
+        if "error" in resp:
+            raise RuntimeError(f"Notion MCP error: {resp['error']}")
+        text = ""
+        result = resp.get("result") or {}
+        for item in result.get("content") or []:
+            if isinstance(item, dict) and item.get("type") == "text":
+                text += item.get("text") or ""
+        page_id = page_url = None
+        m = re.search(r'"id"\s*:\s*"([^"]+)"', text)
+        if m:
+            page_id = m.group(1)
+        m = re.search(r'"url"\s*:\s*"([^"]+)"', text)
+        if m:
+            page_url = m.group(1)
+        if not page_url and page_id:
+            page_url = f"https://www.notion.so/{page_id.replace('-', '')}"
+        return {"status": "ok", "via": "notion-mcp", "id": page_id, "url": page_url}
+    finally:
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+
+
+def create_notion_page(session, structured):
+    """Create the structured-notes page in Notion.
+
+    Default: Notion REST API with NOTION_TOKEN (unattended-friendly).
+    Set NOTION_VIA_MCP=1 to create the page through the official Notion
+    MCP server (@notionhq/notion-mcp-server over stdio) instead, falling
+    back to REST if MCP fails. An external agent can also take over via
+    AGENT_WEBHOOK_URL (see process_session).
+    """
+    token = os.environ.get("NOTION_TOKEN")
+    parent = os.environ.get("NOTION_PARENT_PAGE_ID")
+    if not token or not parent:
+        return {"status": "skipped", "detail": "NOTION_TOKEN / NOTION_PARENT_PAGE_ID not set"}
+    if os.environ.get("NOTION_VIA_MCP") in ("1", "true", "True"):
+        try:
+            return create_notion_page_via_mcp(session, structured, parent, token)
+        except Exception as e:
+            print(f"Notion MCP failed ({e}); falling back to REST API", flush=True)
+    payload = _notion_page_payload(session, structured, parent)
+    base = (os.environ.get("NOTION_API_BASE") or "https://api.notion.com/v1").rstrip("/")
+    resp = http_json(f"{base}/pages", payload, {
+        "Authorization": f"Bearer {token}", "Notion-Version": "2022-06-28"})
+    return {"status": "ok", "via": "rest", "id": resp.get("id"), "url": resp.get("url")}
+
+
+def send_telegram(session, structured, notion_url):
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    if not token or not chat_id:
+        return {"status": "skipped", "detail": "TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"}
+    esc = html_mod.escape
+    lines = ["<b>📚 Class notes ready</b>",
+             f"<b>{esc(structured.get('title') or session.get('title') or '')}</b>"]
+    meta = " · ".join(x for x in [session.get("subject"), session.get("started_at")] if x)
+    if meta:
+        lines.append(esc(meta))
+    if structured.get("summary"):
+        lines += ["", esc(structured["summary"][:1200])]
+    points = structured.get("key_points") or []
+    if points:
+        lines.append("")
+        lines += [f"• {esc(p[:300])}" for p in points[:6]]
+    homework = structured.get("homework") or structured.get("action_items") or []
+    if homework:
+        lines.append("")
+        lines += [f"📝 {esc(p[:300])}" for p in homework[:5]]
+    if notion_url:
+        lines += ["", f'<a href="{esc(notion_url, quote=True)}">Open full notes in Notion</a>']
+    lines.append(f"<i>Session {esc(session['id'][:8])}</i>")
+    # Telegram limit is 4096 chars; drop trailing lines instead of cutting
+    # mid-line/mid-tag (an unclosed <b>/<a> makes Telegram reject the message).
+    text = ""
+    for line in lines:
+        candidate = f"{text}\n{line}" if text else line
+        if len(candidate) > 3900:
+            break
+        text = candidate
+    if not text:
+        text = lines[0]
+    base = (os.environ.get("TELEGRAM_API_BASE") or "https://api.telegram.org").rstrip("/")
+    resp = http_json(f"{base}/bot{token}/sendMessage",
+                     {"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
+    return {"status": "ok", "message_id": (resp.get("result") or {}).get("message_id")}
+
+
+def fire_agent_webhook(session, structured, notion):
+    url = os.environ.get("AGENT_WEBHOOK_URL")
+    if not url:
+        return {"status": "skipped"}
+    payload = {"event": "session.processed", "session_id": session["id"],
+               "title": session.get("title"), "subject": session.get("subject"),
+               "structured": structured, "notion": notion,
+               "transcript_text": session.get("transcript_text")}
+    headers = {}
+    if os.environ.get("API_TOKEN"):
+        headers["Authorization"] = f"Bearer {os.environ['API_TOKEN']}"
+    http_json(url, payload, headers, timeout=60)
+    return {"status": "ok"}
+
+
+def process_session(session_id):
+    conn = db()
+    try:
+        row = conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+        if row is None:
+            return
+        session = row_to_dict(row)
+        conn.execute("UPDATE sessions SET status='processing', updated_at=? WHERE id=?",
+                     (now_iso(), session_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+    errors = []
+    delivery = {}
+    try:
+        try:
+            structured = llm_structure(session) or fallback_structure(session)
+        except Exception as e:
+            structured = fallback_structure(session)
+            errors.append(f"LLM structuring failed ({e}); used fallback")
+    except Exception as e:  # pragma: no cover
+        structured = fallback_structure(session)
+        errors.append(str(e))
+
+    # If an external agent (e.g. one wired to the hosted Notion MCP +
+    # Telegram) owns delivery, skip the built-ins to avoid duplicates.
+    agent_owns = bool(os.environ.get("AGENT_WEBHOOK_URL")) and \
+        os.environ.get("AGENT_OWNS_DELIVERY") in ("1", "true", "True")
+    if agent_owns:
+        notion = {"status": "skipped", "detail": "AGENT_OWNS_DELIVERY=1 (agent creates the Notion page, e.g. via Notion MCP)"}
+        delivery["notion"] = notion
+        delivery["telegram"] = {"status": "skipped", "detail": "AGENT_OWNS_DELIVERY=1 (agent posts to Telegram)"}
+        try:
+            delivery["agent_webhook"] = fire_agent_webhook(session, structured, notion)
+        except Exception as e:
+            delivery["agent_webhook"] = {"status": "error", "detail": str(e)}
+            errors.append(f"Agent webhook: {e}")
+        return _finish_session(session_id, structured, notion, delivery, errors)
+
+    try:
+        notion = create_notion_page(session, structured)
+    except Exception as e:
+        notion = {"status": "error", "detail": str(e)}
+        errors.append(f"Notion: {e}")
+    delivery["notion"] = notion
+
+    try:
+        delivery["telegram"] = send_telegram(session, structured, notion.get("url"))
+        if delivery["telegram"].get("status") == "error":
+            errors.append("Telegram failed")
+    except Exception as e:
+        delivery["telegram"] = {"status": "error", "detail": str(e)}
+        errors.append(f"Telegram: {e}")
+
+    try:
+        delivery["agent_webhook"] = fire_agent_webhook(session, structured, notion)
+    except Exception as e:
+        delivery["agent_webhook"] = {"status": "error", "detail": str(e)}
+        errors.append(f"Agent webhook: {e}")
+
+    return _finish_session(session_id, structured, notion, delivery, errors)
+
+
+def _finish_session(session_id, structured, notion, delivery, errors):
+    structured["delivery"] = delivery
+    conn = db()
+    try:
+        conn.execute(
+            "UPDATE sessions SET status='done', structured_json=?, notion_page_id=?, "
+            "notion_url=?, telegram_sent=?, agent_webhook_sent=?, error=?, updated_at=? WHERE id=?",
+            (json.dumps(structured, ensure_ascii=False), notion.get("id"), notion.get("url"),
+             1 if delivery["telegram"].get("status") == "ok" else 0,
+             1 if delivery["agent_webhook"].get("status") == "ok" else 0,
+             "; ".join(errors) or None, now_iso(), session_id))
+        conn.commit()
+    finally:
+        conn.close()
+    print(f"[{session_id[:8]}] processed: {structured.get('method')} | "
+          f"notion={notion.get('status')} telegram={delivery['telegram'].get('status')}", flush=True)
+
+
+# --------------------------------------------------------------------- routes
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        print(f"{self.command} {self.path} - {fmt % args}", flush=True)
+
+    def _json(self, obj, status=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _authorized(self):
+        token = os.environ.get("API_TOKEN")
+        if not token:
+            return True
+        given = self.headers.get("X-API-Key") or ""
+        auth = self.headers.get("Authorization") or ""
+        return hmac.compare_digest(given, token) or \
+            hmac.compare_digest(auth, f"Bearer {token}")
+
+    def do_GET(self):
+        parts = [p for p in self.path.split("/") if p]
+        if self.path in ("/health", "/"):
+            self._json({"ok": True, "service": "Athan server",
+                        "llm": bool(os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")),
+                        "notion": bool(os.environ.get("NOTION_TOKEN")),
+                        "telegram": bool(os.environ.get("TELEGRAM_BOT_TOKEN"))})
+        elif parts and parts[0] == "api" and not self._authorized():
+            # Transcripts are personal data: /api/* GETs need the token too.
+            self._json({"error": "unauthorized"}, 401)
+        elif parts == ["api", "sessions"]:
+            conn = db()
+            try:
+                rows = conn.execute(
+                    "SELECT id,title,subject,class_group,started_at,duration_sec,status,"
+                    "notion_url,telegram_sent,created_at FROM sessions ORDER BY created_at DESC LIMIT 100"
+                ).fetchall()
+                self._json({"sessions": [dict(r) for r in rows]})
+            finally:
+                conn.close()
+        elif len(parts) == 3 and parts[:2] == ["api", "sessions"]:
+            conn = db()
+            try:
+                row = conn.execute("SELECT * FROM sessions WHERE id=?", (parts[2],)).fetchone()
+                if row is None:
+                    self._json({"error": "session not found"}, 404)
+                else:
+                    self._json(row_to_dict(row))
+            finally:
+                conn.close()
+        else:
+            self._json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        if not self._authorized():
+            self._json({"error": "unauthorized"}, 401)
+            return
+        parts = [p for p in self.path.split("/") if p]
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            payload = json.loads(raw.decode("utf-8")) if raw else {}
+        except Exception:
+            self._json({"error": "invalid JSON"}, 400)
+            return
+
+        if self.path == "/api/sessions":
+            sid = uuid.uuid4().hex
+            t = now_iso()
+            client_sid = (payload.get("client_session_id") or "").strip() or None
+            fingerprint = hashlib.sha256(
+                ((payload.get("started_at") or "") + "\n" +
+                 (payload.get("transcript_text") or "")).encode("utf-8")
+            ).hexdigest() if (payload.get("transcript_text") or "").strip() else None
+            conn = db()
+            try:
+                existing = None
+                if fingerprint:
+                    existing = conn.execute(
+                        "SELECT id,status FROM sessions WHERE fingerprint=?",
+                        (fingerprint,)).fetchone()
+                if existing is None and client_sid:
+                    existing = conn.execute(
+                        "SELECT id,status FROM sessions WHERE client_session_id=?",
+                        (client_sid,)).fetchone()
+                if existing is not None:
+                    self._json({"id": existing["id"], "status": existing["status"],
+                                "deduped": True}, 200)
+                    return
+                conn.execute(
+                    "INSERT INTO sessions (id,title,subject,class_group,started_at,"
+                    "duration_sec,transcript_text,segments_json,status,created_at,updated_at,"
+                    "client_session_id,fingerprint) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (sid, payload.get("title", ""), payload.get("subject", ""),
+                     payload.get("class_group", ""), payload.get("started_at", ""),
+                     payload.get("duration_sec", 0), payload.get("transcript_text", ""),
+                     json.dumps(payload.get("segments") or [], ensure_ascii=False),
+                     "received", t, t, client_sid, fingerprint))
+                conn.commit()
+            finally:
+                conn.close()
+            threading.Thread(target=process_session, args=(sid,), daemon=True).start()
+            self._json({"id": sid, "status": "processing"}, 202)
+        elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "process":
+            conn = db()
+            try:
+                row = conn.execute("SELECT id FROM sessions WHERE id=?", (parts[2],)).fetchone()
+            finally:
+                conn.close()
+            if row is None:
+                self._json({"error": "session not found"}, 404)
+                return
+            threading.Thread(target=process_session, args=(parts[2],), daemon=True).start()
+            self._json({"id": parts[2], "status": "processing"}, 202)
+        else:
+            self._json({"error": "not found"}, 404)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Athan server")
+    parser.add_argument("--host", default=os.environ.get("HOST", "0.0.0.0"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))
+    args = parser.parse_args()
+    db().close()
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"Athan server on http://{args.host}:{args.port}/ (data: {DATA_DIR})", flush=True)
+    print(f"  LLM: {'configured' if (os.environ.get('LLM_API_KEY') or os.environ.get('OPENAI_API_KEY')) else 'fallback (set LLM_API_KEY)'} | "
+          f"Notion: {'configured' if os.environ.get('NOTION_TOKEN') else 'off'} | "
+          f"Telegram: {'configured' if os.environ.get('TELEGRAM_BOT_TOKEN') else 'off'}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+
+
+if __name__ == "__main__":
+    main()

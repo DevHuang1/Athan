@@ -1,0 +1,3 @@
+# Local capture/transcribe app (Apple Silicon, Python 3.12)
+mlx-qwen3-asr==0.4.4
+sounddevice==0.5.6

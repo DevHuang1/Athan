@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Athan Live Test — Burmese speech to text</title>
+<style>
+  :root {
+    --bg: #eef3f5;
+    --ink: #16303a;
+    --muted: #5f7a84;
+    --accent: #0e7c7b;
+    --accent-dark: #0a5e5d;
+    --live: #d64545;
+    --panel: #ffffff;
+    --line: #d7e2e6;
+    --pending: #8aa3ac;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans Myanmar", sans-serif;
+    line-height: 1.55;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 40px 20px 64px; }
+  h1 { font-size: 28px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); margin: 0 0 28px; font-size: 15px; }
+  .sub .my { color: var(--ink); }
+
+  .controls {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
+    padding: 18px 20px; margin-bottom: 20px;
+  }
+  #recordBtn {
+    width: 72px; height: 72px; border-radius: 50%; border: none; cursor: pointer;
+    background: var(--accent); color: #fff; font-size: 14px; font-weight: 600;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    transition: background 0.15s ease; flex: none;
+  }
+  #recordBtn:hover { background: var(--accent-dark); }
+  #recordBtn.recording { background: var(--live); }
+  #recordBtn:disabled { background: var(--pending); cursor: wait; }
+  #recordBtn:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible {
+    outline: 3px solid rgba(14, 124, 123, 0.45); outline-offset: 2px;
+  }
+  .dot { width: 14px; height: 14px; border-radius: 50%; background: #fff; }
+  .recording .dot { animation: pulse 1.1s ease-in-out infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+  @media (prefers-reduced-motion: reduce) { .recording .dot { animation: none; } }
+
+  .status { font-size: 15px; font-weight: 600; }
+  .status small { display: block; font-weight: 400; color: var(--muted); font-size: 13px; }
+  .controls .spacer { flex: 1; }
+  label.field { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+  select, input[type="file"] {
+    font: inherit; font-size: 14px; color: var(--ink);
+    border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: #fff;
+  }
+  .btn {
+    font: inherit; font-size: 14px; cursor: pointer;
+    border: 1px solid var(--line); background: #fff; color: var(--ink);
+    border-radius: 8px; padding: 7px 14px;
+  }
+  .btn:hover { border-color: var(--accent); color: var(--accent-dark); }
+
+  #error {
+    display: none; background: #fdecec; border: 1px solid #f3c2c2; color: #8c2626;
+    border-radius: 12px; padding: 12px 16px; margin-bottom: 20px; font-size: 14px;
+  }
+  #transcript {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
+    padding: 20px 22px; min-height: 220px;
+  }
+  #transcript .empty { color: var(--pending); }
+  .seg { margin: 0 0 14px; font-size: 17px; }
+  .seg:last-child { margin-bottom: 0; }
+  .seg .meta { display: block; font-size: 12px; color: var(--pending); margin-bottom: 2px; }
+  .seg.pending { color: var(--pending); font-style: italic; }
+  .footer { color: var(--muted); font-size: 13px; margin-top: 16px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .footer .spacer { flex: 1; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Athan Live Test</h1>
+  <p class="sub">Speak Burmese — including English words mixed in — and Raj transcribes it on this Mac.
+     <span class="my">မြန်မာစကားကို စာသားအဖြစ်။</span></p>
+
+  <div id="error" role="alert"></div>
+
+  <section class="controls" aria-label="Recording controls">
+    <button id="recordBtn" type="button"><span class="dot"></span><span id="recordLabel">Start</span></button>
+    <div class="status"><span id="statusText">Not recording</span><small id="statusDetail">Chunked live mode — audio is sent every few seconds.</small></div>
+    <div class="spacer"></div>
+    <label class="field">Send audio every
+      <select id="segmentSec">
+        <option value="4">4 seconds</option>
+        <option value="6" selected>6 seconds</option>
+        <option value="10">10 seconds</option>
+        <option value="0">Only when I stop</option>
+      </select>
+    </label>
+  </section>
+
+  <section id="transcript" aria-live="polite"><p class="empty">Your transcript will appear here. Press Start and speak.</p></section>
+
+  <div class="footer">
+    <label class="field">Or test a WAV file
+      <input type="file" id="fileInput" accept=".wav,audio/wav,audio/x-wav">
+    </label>
+    <div class="spacer"></div>
+    <button class="btn" id="copyBtn" type="button">Copy transcript</button>
+    <button class="btn" id="clearBtn" type="button">Clear</button>
+  </div>
+  <p class="footer">Runs fully locally via MLX (Raj-1.7B/mlx). Nothing leaves this machine.</p>
+</main>
+
+<script>
+"use strict";
+const recordBtn = document.getElementById("recordBtn");
+const recordLabel = document.getElementById("recordLabel");
+const statusText = document.getElementById("statusText");
+const statusDetail = document.getElementById("statusDetail");
+const segmentSecSel = document.getElementById("segmentSec");
+const transcriptEl = document.getElementById("transcript");
+const errorEl = document.getElementById("error");
+const fileInput = document.getElementById("fileInput");
+
+let stream = null, audioCtx = null, processor = null, sourceNode = null, gainNode = null;
+let recording = false, chunks = [], segmentTimer = null, segIndex = 0, queue = Promise.resolve();
+let transcriptParts = [];
+
+function showError(msg) {
+  errorEl.textContent = msg;
+  errorEl.style.display = msg ? "block" : "none";
+}
+function setStatus(main, detail) {
+  statusText.textContent = main;
+  if (detail !== undefined) statusDetail.textContent = detail;
+}
+function clearTranscript() {
+  transcriptParts = [];
+  transcriptEl.innerHTML = '<p class="empty">Your transcript will appear here. Press Start and speak.</p>';
+}
+function addPending(label) {
+  const empty = transcriptEl.querySelector(".empty");
+  if (empty) empty.remove();
+  const p = document.createElement("p");
+  p.className = "seg pending";
+  p.innerHTML = '<span class="meta"></span><span class="body"></span>';
+  p.querySelector(".meta").textContent = label;
+  p.querySelector(".body").textContent = "Transcribing…";
+  transcriptEl.appendChild(p);
+  return p;
+}
+
+// Encode collected Float32 samples as a 16-bit PCM WAV blob (16 kHz mono).
+function encodeWav(samples, sampleRate) {
+  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const v = new DataView(buffer);
+  const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
+  writeStr(0, "RIFF"); v.setUint32(4, 36 + samples.length * 2, true); writeStr(8, "WAVE");
+  writeStr(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true); v.setUint32(24, sampleRate, true);
+  v.setUint32(28, sampleRate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  writeStr(36, "data"); v.setUint32(40, samples.length * 2, true);
+  let off = 44;
+  for (let i = 0; i < samples.length; i++, off += 2) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    v.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return new Blob([buffer], { type: "audio/wav" });
+}
+
+async function transcribeBlob(blob, label) {
+  const p = addPending(label);
+  const t0 = performance.now();
+  try {
+    const res = await fetch("/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: blob });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || ("server error " + res.status));
+    const secs = ((performance.now() - t0) / 1000).toFixed(1);
+    p.classList.remove("pending");
+    const lang = data.language && data.language !== "None" ? " · " + data.language : "";
+    p.querySelector(".meta").textContent = label + " · " + secs + "s" + lang;
+    p.querySelector(".body").textContent = data.text || "(no speech heard)";
+    transcriptParts.push(data.text || "");
+  } catch (e) {
+    p.querySelector(".body").textContent = "Failed: " + e.message;
+    showError("Transcription failed: " + e.message);
+  }
+}
+
+function finalizeSegment() {
+  if (!chunks.length) return;
+  const samples = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
+  let off = 0;
+  for (const c of chunks) { samples.set(c, off); off += c.length; }
+  chunks = [];
+  const dur = samples.length / 16000;
+  if (dur < 0.4) return; // ignore near-empty fragments
+  segIndex += 1;
+  const label = "Segment " + segIndex + " · " + dur.toFixed(1) + "s";
+  const blob = encodeWav(samples, 16000);
+  queue = queue.then(() => transcribeBlob(blob, label)); // keep requests sequential/in-order
+}
+
+async function startRecording() {
+  showError("");
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true }
+    });
+  } catch (e) {
+    showError("Microphone access was denied. Allow access for this site in your browser (and check System Settings → Privacy & Security → Microphone), then try again.");
+    return;
+  }
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+  await audioCtx.resume();
+  sourceNode = audioCtx.createMediaStreamSource(stream);
+  processor = audioCtx.createScriptProcessor(4096, 1, 1);
+  gainNode = audioCtx.createGain();
+  gainNode.gain.value = 0; // swallow output so the mic doesn't echo through speakers
+  sourceNode.connect(processor);
+  processor.connect(gainNode);
+  gainNode.connect(audioCtx.destination);
+  processor.onaudioprocess = (e) => {
+    if (recording) chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+  };
+
+  recording = true;
+  recordBtn.classList.add("recording");
+  recordLabel.textContent = "Stop";
+  setStatus("Listening…", "Speak now — chunks are transcribed as they accumulate.");
+  const every = parseInt(segmentSecSel.value, 10);
+  if (every > 0) segmentTimer = setInterval(finalizeSegment, every * 1000);
+}
+
+async function stopRecording() {
+  recording = false;
+  clearInterval(segmentTimer);
+  finalizeSegment();
+  await queue;
+  if (processor) processor.disconnect();
+  if (sourceNode) sourceNode.disconnect();
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  if (audioCtx) await audioCtx.close();
+  stream = audioCtx = processor = sourceNode = gainNode = null;
+  recordBtn.classList.remove("recording");
+  recordLabel.textContent = "Start";
+  setStatus("Stopped", "Press Start to record again — your transcript stays above.");
+}
+
+recordBtn.addEventListener("click", () => { recording ? stopRecording() : startRecording(); });
+
+fileInput.addEventListener("change", async () => {
+  const f = fileInput.files[0];
+  if (!f) return;
+  showError("");
+  queue = queue.then(() => transcribeBlob(f, "File: " + f.name));
+  await queue;
+  fileInput.value = "";
+});
+
+document.getElementById("copyBtn").addEventListener("click", async () => {
+  const text = transcriptParts.join(" ").trim();
+  if (!text) { showError("Nothing to copy yet — record something first."); return; }
+  try { await navigator.clipboard.writeText(text); setStatus("Copied", "Transcript copied to clipboard."); }
+  catch (e) { showError("Copy failed: " + e.message); }
+});
+document.getElementById("clearBtn").addEventListener("click", clearTranscript);
+
+// Show whether the local model server is reachable.
+fetch("/health").then((r) => r.json()).then((h) => {
+  if (h.ok) setStatus("Server ready", "Model loaded in " + h.load_seconds + "s. Press Start and speak.");
+  else setStatus("Server starting…", "Waiting for the model to load.");
+}).catch(() => showError("Cannot reach the local server. Is server.py running on port 8765?"));
+</script>
+</body>
+</html>
