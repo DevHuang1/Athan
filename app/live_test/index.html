@@ -408,31 +408,41 @@ function levelLoop() {
   rafId = requestAnimationFrame(levelLoop);
 }
 
+let starting = false;
+
 async function startRecording() {
+  if (recording || starting) return; // ignore double clicks / clicks while starting
+  starting = true;
   showError("");
+  let mic = null, ctx = null;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
+    mic = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true }
     });
+    ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+    await ctx.resume();
+    const src = ctx.createMediaStreamSource(mic);
+    const an = ctx.createAnalyser();
+    an.fftSize = 512;
+    const proc = ctx.createScriptProcessor(4096, 1, 1);
+    const g = ctx.createGain();
+    g.gain.value = 0; // swallow output so the mic doesn't echo through speakers
+    src.connect(an);
+    src.connect(proc);
+    proc.connect(g);
+    g.connect(ctx.destination);
+    proc.onaudioprocess = (e) => {
+      if (recording) chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    };
+    stream = mic; audioCtx = ctx; sourceNode = src; analyser = an; processor = proc; gainNode = g;
   } catch (e) {
+    if (mic) mic.getTracks().forEach((t) => t.stop());
+    if (ctx) ctx.close().catch(() => {});
     showError("Microphone access was denied. Allow access for this site in your browser (and check System Settings → Privacy & Security → Microphone), then try again.");
     return;
+  } finally {
+    starting = false;
   }
-  audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
-  await audioCtx.resume();
-  sourceNode = audioCtx.createMediaStreamSource(stream);
-  analyser = audioCtx.createAnalyser();
-  analyser.fftSize = 512;
-  processor = audioCtx.createScriptProcessor(4096, 1, 1);
-  gainNode = audioCtx.createGain();
-  gainNode.gain.value = 0; // swallow output so the mic doesn't echo through speakers
-  sourceNode.connect(analyser);
-  sourceNode.connect(processor);
-  processor.connect(gainNode);
-  gainNode.connect(audioCtx.destination);
-  processor.onaudioprocess = (e) => {
-    if (recording) chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
-  };
 
   recording = true;
   recordBtn.classList.add("recording");
@@ -448,24 +458,29 @@ async function startRecording() {
 }
 
 async function stopRecording() {
+  if (!recording) return;
   recording = false;
   clearInterval(segmentTimer);
   clearTimeout(tickTimer);
   if (rafId) cancelAnimationFrame(rafId);
-  finalizeSegment();
-  await queue;
-  maybeAutoSummarize();
-  if (processor) processor.disconnect();
-  if (sourceNode) sourceNode.disconnect();
-  if (stream) stream.getTracks().forEach((t) => t.stop());
-  if (audioCtx) await audioCtx.close();
+  // Detach this session's resources immediately: a quick Start must never
+  // have its mic/context killed by this stop's cleanup.
+  const st = stream, ctx = audioCtx, proc = processor, src = sourceNode;
   stream = audioCtx = processor = sourceNode = gainNode = analyser = null;
+  finalizeSegment();
+  if (proc) proc.disconnect();
+  if (src) src.disconnect();
+  if (st) st.getTracks().forEach((t) => t.stop());
+  if (ctx) ctx.close().catch(() => {});
   levelFill.style.width = "0%";
   segFill.style.width = "0%";
   levelMeter.setAttribute("aria-valuenow", "0");
   recordBtn.classList.remove("recording");
   recordLabel.textContent = "Start";
   setStatus("Stopped", "Press Start to record again — your transcript stays above.");
+  // Summarize once this session's last chunks are transcribed; errors must
+  // not poison the shared queue for the next recording.
+  queue.then(() => maybeAutoSummarize()).catch(() => {});
 }
 
 // ------------------------------------------------------------ AI notes
