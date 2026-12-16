@@ -89,7 +89,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_client_id
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
 MIGRATION_COLUMNS = ("client_session_id", "fingerprint", "cleaned_text", "clean_method")
 # The one-press web UI, served at "/" (also used by the local live-test server).
-UI_PATH = Path(__file__).resolve().parent.parent / "app" / "live_test" / "index.html"
+UI_PATH = Path(os.environ.get("UI_PATH")
+               or Path(__file__).resolve().parent.parent / "app" / "live_test" / "index.html")
 
 
 def using_postgres():
