@@ -53,7 +53,38 @@ machine-specific). To move it anywhere (another folder or another Mac):
    `brew install uv`).
 3. Done — all paths inside the code are relative to the project folder.
 
-## One-press UI (recommended)
+## Everything on Railway (current setup)
+
+The whole pipeline can run in the cloud; only the **microphone** stays on the
+Mac (it's the browser that records audio):
+
+```
+Mac browser (mic) ──WAV──▶ Railway: Athan server (this repo's server/)
+                            ├── /transcribe → ASR service (llama.cpp + Raj GGUF, private network)
+                            ├── Postgres: stores transcript + cleaned text + notes (AI context)
+                            ├── OpenRouter: clean-up + structured notes
+                            ├── Notion (optional, off by default)
+                            └── Telegram bot → classroom group chat
+```
+
+Open `https://<your-service>.up.railway.app/` (the server serves the UI at
+`/`). Press Start → speak → Stop; everything after that is automatic.
+
+Measured on Railway's CPU: **52 s of audio → 21 s** to transcribe
+(~0.4× realtime, so about **24 min for a 1-hour class**), vs ~12 min with MLX
+on an M4 Mac. The ASR context is finite, so the server splits any long WAV
+into 30 s pieces before sending them (a 5-minute single request silently
+truncated to 31 characters before this fix).
+
+Two services in the Railway project:
+
+| Service | Source | Notes |
+|---|---|---|
+| `athan-server` | this repo, Dockerfile `server/Dockerfile` | public domain, `ASR_URL` points at `athan-asr` |
+| `athan-asr` | this repo, Dockerfile `asr/Dockerfile` | llama.cpp at the pinned Raj revision + Raj GGUF, private network only, no public domain |
+| `Postgres` | Railway database | referenced as `${{Postgres.DATABASE_URL}}` |
+
+## One-press UI (local, MLX)
 
 ```bash
 ./setup.sh        # one time
@@ -176,6 +207,8 @@ Setup from scratch:
 |---|---|---|
 | `API_TOKEN` | strongly recommended | shared secret; the client sends `Authorization: Bearer <token>` (set `ATHAN_API_TOKEN` locally or pass `--api-token`) |
 | `DATABASE_URL` | for Railway | Postgres connection string (on Railway: `${{Postgres.DATABASE_URL}}`). When set, SQLite/`DATA_DIR` is ignored |
+| `ASR_URL` | for Railway transcription | base URL of the ASR service (`asr/Dockerfile`, llama.cpp + Raj GGUF). Without it, `/transcribe` explains that no ASR is configured |
+| `UI_PATH` | optional | where the web UI lives (defaults to `app/live_test/index.html`; the Docker image sets `/app/ui/index.html`) |
 | `DATA_DIR` | local dev only | where the SQLite fallback `athan.db` lives |
 | `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | optional | AI structuring of notes (any OpenAI-compatible API). This project's preset: OpenRouter free — `LLM_BASE_URL=https://openrouter.ai/api/v1`, `LLM_MODEL=openrouter/free` (or pin e.g. `google/gemma-4-31b-it:free`). Long transcripts are chunked + consolidated. Without a key, a basic extractive fallback is used. Note free endpoints may log prompts |
 | `TRANSCRIPT_CLEANUP=1` / `TRANSCRIPT_CLEANUP_MAX_CHARS` | optional, on by default with an LLM key | correct ASR errors with the LLM before structuring; original transcript preserved; long transcripts skip cleanup unless the cap is raised |

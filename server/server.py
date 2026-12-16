@@ -16,11 +16,13 @@ import argparse
 import hashlib
 import hmac
 import html as html_mod
+import io
 import json
 import os
 import random
 import re
 import shlex
+import wave
 import sqlite3
 import subprocess
 import threading
@@ -355,21 +357,35 @@ def _multipart_wav(wav_bytes, filename="audio.wav"):
         f"multipart/form-data; boundary={boundary}"
 
 
-def transcribe_via_asr(wav_bytes):
-    """Send a WAV to the ASR service (llama.cpp server running the Raj GGUF).
+def _split_wav(wav_bytes, max_sec=30):
+    """Split a PCM WAV into <= max_sec mono pieces.
 
-    ASR_URL is the service base URL, e.g. http://athan-asr.railway.internal:8080
-    on Railway's private network. Returns {text, language, seconds}.
+    The llama.cpp ASR context is finite: long audio silently truncates. Any
+    long upload (e.g. the UI's "only when I stop" mode) is split here so the
+    whole transcript is covered.
     """
-    asr = (os.environ.get("ASR_URL") or "").rstrip("/")
-    if not asr:
-        raise RuntimeError(
-            "No ASR configured. Set ASR_URL to a llama.cpp server running Raj "
-            "(or use the local server on this Mac, which runs Raj via MLX).")
+    with wave.open(io.BytesIO(wav_bytes)) as w:
+        params = w.getparams()
+        rate, ch, sw = w.getframerate(), w.getnchannels(), w.getsampwidth()
+        frames = w.readframes(w.getnframes())
+    frame_size = ch * sw
+    step = rate * max_sec * frame_size
+    if len(frames) <= step:
+        return [wav_bytes]
+    pieces = []
+    for start in range(0, len(frames), step):
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as out:
+            out.setparams(params)
+            out.writeframes(frames[start:start + step])
+        pieces.append(buf.getvalue())
+    return pieces
+
+
+def _asr_request(asr, wav_bytes):
     body, ctype = _multipart_wav(wav_bytes)
     req = urllib.request.Request(asr + "/v1/audio/transcriptions", data=body, method="POST")
     req.add_header("Content-Type", ctype)
-    t0 = time.time()
     with urllib.request.urlopen(req, timeout=900) as resp:
         result = json.loads(resp.read().decode("utf-8"))
     text = result.get("text") or ""
@@ -381,9 +397,33 @@ def transcribe_via_asr(wav_bytes):
             language = prefix[len("language "):].strip()
     if language in ("None", "", None):
         language = None
-    return {"text": text.strip(),
+    return text.strip(), language
+
+
+def transcribe_via_asr(wav_bytes):
+    """Send a WAV to the ASR service (llama.cpp server running the Raj GGUF).
+
+    ASR_URL is the service base URL, e.g. http://athan-asr.railway.internal:8080
+    on Railway's private network. Long audio is split into 30 s pieces first.
+    Returns {text, language, seconds, chunks}.
+    """
+    asr = (os.environ.get("ASR_URL") or "").rstrip("/")
+    if not asr:
+        raise RuntimeError(
+            "No ASR configured. Set ASR_URL to a llama.cpp server running Raj "
+            "(or use the local server on this Mac, which runs Raj via MLX).")
+    t0 = time.time()
+    pieces = _split_wav(wav_bytes)
+    texts, language = [], None
+    for piece in pieces:
+        text, lang = _asr_request(asr, piece)
+        if text:
+            texts.append(text)
+        language = language or lang
+    return {"text": " ".join(texts),
             "language": language,
             "seconds": round(time.time() - t0, 2),
+            "chunks": len(pieces),
             "audio_bytes": len(wav_bytes)}
 
 

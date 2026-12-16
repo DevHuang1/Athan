@@ -734,7 +734,9 @@ function maybeAutoSummarize() {
   // transcript to the AI in the background and show only the final
   // formatted notes (panel stays hidden while structuring runs).
   if (!transcriptParts.join("").trim()) return;
-  if (serverUrl()) uploadAndTrack();
+  // Upload for storage + Telegram only when the server can authenticate.
+  // (Hosted UI without a saved token still gets AI notes via /structure.)
+  if (serverUrl() && (!hostedOnAthan || apiTokenInput.value.trim())) uploadAndTrack();
   else summarizeWithAi();
 }
 copyAiBtn.addEventListener("click", async () => {
