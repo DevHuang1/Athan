@@ -234,6 +234,11 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _scrub_secrets(text):
+    """Hide bot tokens in URLs/error text (they were leaking into logs)."""
+    return re.sub(r"/bot\d+:[A-Za-z0-9_-]+", "/bot***", str(text))
+
+
 def http_json(url, payload=None, headers=None, timeout=120, retries=0):
     """JSON HTTP call. retries>0 retries on 429/5xx with backoff (for LLM
     rate limits on long sessions); other errors fail immediately."""
@@ -257,12 +262,12 @@ def http_json(url, payload=None, headers=None, timeout=120, retries=0):
                         delay = min(120.0, float(retry_after))
                     except ValueError:
                         pass
-                print(f"HTTP {e.code} from {url}; retry {attempt + 1}/{retries} "
+                print(f"HTTP {e.code} from {_scrub_secrets(url)}; retry {attempt + 1}/{retries} "
                       f"in {delay:.0f}s", flush=True)
                 time.sleep(delay)
                 attempt += 1
                 continue
-            raise RuntimeError(f"HTTP {e.code} from {url}: {body[:500]}") from e
+            raise RuntimeError(f"HTTP {e.code} from {_scrub_secrets(url)}: {_scrub_secrets(body[:500])}") from e
 
 
 # ---------------------------------------------------------------- structuring
@@ -882,6 +887,16 @@ def telegram_send_test():
     return {"ok": True, "message_id": (resp.get("result") or {}).get("message_id")}
 
 
+def notes_md_for(session):
+    """Markdown notes for a stored session (regenerated for old rows)."""
+    structured = session.get("structured")
+    if isinstance(structured, dict) and structured.get("markdown"):
+        return structured["markdown"]
+    if isinstance(structured, dict):
+        return notes_to_markdown(structured, session)
+    return ""
+
+
 def send_telegram(session, structured, notion_url):
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     chat_id = telegram_chat_id(session)
@@ -966,8 +981,11 @@ def telegram_send_document_file(chat_id, filename, content, mime="text/markdown"
     req = urllib.request.Request(f"{telegram_base()}/bot{token}/sendDocument",
                                  data=body, method="POST")
     req.add_header("Content-Type", ctype)
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        result = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            result = json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        raise RuntimeError(_scrub_secrets(str(e))) from e
     if not result.get("ok"):
         raise RuntimeError(result.get("description") or "sendDocument failed")
     return {"status": "ok", "message_id": (result.get("result") or {}).get("message_id")}
@@ -1186,6 +1204,42 @@ def telegram_handle_update_safe(update):
         print(f"Telegram update handling failed: {e}", flush=True)
 
 
+_webhook_secret_warned = False
+
+
+def _webhook_secret():
+    """Secret token for the Telegram webhook.
+
+    Telegram only accepts [A-Za-z0-9_-]{1,256}. A valid env value wins; an
+    invalid one (which made setWebhook fail with HTTP 400 in production:
+    the webhook never registered, so bot commands never arrived) is
+    ignored and replaced by a generated secret stored in the settings
+    table, so registration always succeeds.
+    """
+    global _webhook_secret_warned
+
+    def _valid(v):
+        return bool(v) and re.fullmatch(r"[A-Za-z0-9_-]{1,256}", v) is not None
+
+    env = os.environ.get("TELEGRAM_WEBHOOK_SECRET") or ""
+    if _valid(env):
+        return env
+    if env and not _webhook_secret_warned:
+        _webhook_secret_warned = True
+        print("Telegram: TELEGRAM_WEBHOOK_SECRET has illegal characters; "
+              "using a generated webhook secret instead", flush=True)
+    stored = get_setting("telegram_webhook_secret")
+    if _valid(stored):
+        return stored
+    import secrets as _secrets_mod
+    generated = _secrets_mod.token_urlsafe(32).rstrip("=")
+    try:
+        set_setting("telegram_webhook_secret", generated)
+    except Exception:
+        pass
+    return generated
+
+
 def telegram_webhook_url():
     """Where Telegram should POST updates.
 
@@ -1211,10 +1265,8 @@ def telegram_ensure_webhook():
                 "detail": "set TELEGRAM_WEBHOOK_URL (or deploy with a public domain); "
                           "for local dev use TELEGRAM_POLLING=1"}
     payload = {"url": url,
-               "allowed_updates": ["message", "channel_post", "my_chat_member"]}
-    secret = os.environ.get("TELEGRAM_WEBHOOK_SECRET")
-    if secret:
-        payload["secret_token"] = secret
+               "allowed_updates": ["message", "channel_post", "my_chat_member"],
+               "secret_token": _webhook_secret()}
     telegram_api("setWebhook", payload, timeout=20)
     return {"status": "ok", "url": url}
 
@@ -1534,7 +1586,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 rows = conn.execute(
                     "SELECT id,title,subject,class_group,started_at,duration_sec,status,"
-                    "notion_url,telegram_sent,created_at FROM sessions ORDER BY created_at DESC LIMIT 100"
+                    "notion_url,telegram_sent,recorder,created_at FROM sessions ORDER BY created_at DESC LIMIT 100"
                 ).fetchall()
                 self._json({"sessions": [dict(r) for r in rows]})
             finally:
@@ -1549,6 +1601,23 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(row_to_dict(row))
             finally:
                 conn.close()
+        elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "notes.md":
+            conn = db()
+            try:
+                row = conn.execute("SELECT * FROM sessions WHERE id=?", (parts[2],)).fetchone()
+            finally:
+                conn.close()
+            if row is None:
+                self._json({"error": "session not found"}, 404)
+                return
+            body = notes_md_for(row_to_dict(row)).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/markdown; charset=utf-8")
+            self.send_header("Content-Disposition",
+                             f'attachment; filename="notes-{parts[2][:8]}.md"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         else:
             self._json({"error": "not found"}, 404)
 
@@ -1601,12 +1670,11 @@ class Handler(BaseHTTPRequestHandler):
         if length <= 0 or length > 1024 * 1024:
             self._json({"error": f"bad payload size: {length}"}, 400)
             return
-        secret = os.environ.get("TELEGRAM_WEBHOOK_SECRET")
-        if secret:
-            given = self.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
-            if not hmac.compare_digest(given, secret):
-                self._json({"error": "unauthorized"}, 401)
-                return
+        secret = _webhook_secret()
+        given = self.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
+        if not hmac.compare_digest(given, secret):
+            self._json({"error": "unauthorized"}, 401)
+            return
         try:
             update = json.loads(self.rfile.read(length).decode("utf-8"))
         except Exception:

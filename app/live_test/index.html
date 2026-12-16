@@ -283,6 +283,7 @@
   }
   .panel-head-blue { background: var(--head-blue); }
   .panel-head-yellow { background: var(--head-yellow); }
+  .panel-head-pink { background: var(--pill-bg); }
   .panel-title { display: flex; align-items: center; gap: 10px; color: var(--head-ink); min-width: 0; }
   .panel-title svg { width: 21px; height: 21px; flex: none; }
   .panel-title h2 { font-size: 16.5px; font-weight: 800; margin: 0; letter-spacing: -0.01em; color: var(--head-ink); }
@@ -414,6 +415,11 @@
     color: var(--purple-deep); margin: 22px 0 10px;
   }
   .modal-body > .modal-section:first-child { margin-top: 0; }
+  .hist-row { display: flex; align-items: center; gap: 12px; padding: 8px 0;
+              border-bottom: 1px solid var(--rule); font-size: 14px; }
+  .hist-row:last-child { border-bottom: none; }
+  .hist-row .hist-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .hist-row .hist-label small { display: block; color: var(--muted); font-size: 12px; }
   .settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
   .settings-grid .wide { grid-column: 1 / -1; }
   .settings-grid .hint.wide { margin: 0; }
@@ -698,6 +704,22 @@
       </div>
     </section>
   </div>
+
+  <section class="panel" aria-labelledby="histTitle" style="margin-top:18px;">
+    <div class="panel-head panel-head-pink">
+      <div class="panel-title">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-5.9L3.5 8.5"/><path d="M3.5 3.5v5h5"/><path d="M12 7.5V12l3.2 2"/></svg>
+        <h2 id="histTitle">History</h2>
+      </div>
+      <div class="panel-tools">
+        <button class="btn btn-light btn-sm" id="histRefreshBtn" type="button">Load history</button>
+      </div>
+    </div>
+    <div class="panel-body">
+      <p class="hint" id="histStatus">Past class sessions with their notes (.md), stored on the server.</p>
+      <div id="histList"></div>
+    </div>
+  </section>
 </main>
 
 <div class="modal-backdrop" id="settingsModal" hidden>
@@ -1019,6 +1041,7 @@ function ensurePassword(force) {
     try { localStorage.setItem("athan.apiToken", pw.trim()); } catch (e) {}
     tgRefreshHint();
     loadGroups();
+    loadHistory();
     return pw.trim();
   }
   return cur;
@@ -1695,6 +1718,7 @@ async function uploadAndTrack() {
         + (s.error ? " · " + s.error : "");
       aiBusy = false;
       syncControls();
+      loadHistory();
       return;
     }
   }
@@ -1945,6 +1969,77 @@ jumpNotes.addEventListener("click", () => {
 });
 
 tgFindBtn.addEventListener("click", tgFind);
+
+// ------------------------------------------------------- session history
+async function loadHistory() {
+  const statusEl = document.getElementById("histStatus");
+  const listEl = document.getElementById("histList");
+  if (!statusEl || !listEl) return;
+  const base = serverUrl();
+  if (!base) {
+    statusEl.textContent = "Set the Athan server URL in Settings to load history.";
+    return;
+  }
+  if (!apiTokenInput.value.trim()) {
+    statusEl.textContent = "Paste the server password in Settings to load history.";
+    return;
+  }
+  statusEl.textContent = "Loading…";
+  try {
+    const res = await fetch(base + "/api/sessions", { headers: authGetHeaders() });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      clearSavedPassword();
+      statusEl.textContent = "Wrong server password — enter it in Settings, then press Load history.";
+      return;
+    }
+    if (!res.ok) throw new Error(data.error || ("server error " + res.status));
+    const sessions = data.sessions || [];
+    listEl.innerHTML = "";
+    if (!sessions.length) {
+      statusEl.textContent = "No saved sessions yet.";
+      return;
+    }
+    statusEl.textContent = sessions.length + " session(s) stored on the server.";
+    for (const s of sessions) {
+      const row = document.createElement("div");
+      row.className = "hist-row";
+      const label = document.createElement("div");
+      label.className = "hist-label";
+      label.textContent = s.title || "Class notes";
+      const small = document.createElement("small");
+      small.textContent = [s.subject, s.started_at, s.recorder ? "by " + s.recorder : "", s.id ? s.id.slice(0, 8) : "", s.status].filter(Boolean).join(" · ");
+      label.appendChild(small);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-light btn-sm";
+      btn.textContent = "Download .md";
+      btn.disabled = s.status !== "done";
+      btn.title = s.status === "done" ? "Download the notes (.md) for this session" : "Notes are not ready yet";
+      btn.addEventListener("click", () => downloadSessionMd(s.id));
+      row.appendChild(label);
+      row.appendChild(btn);
+      listEl.appendChild(row);
+    }
+  } catch (e) {
+    statusEl.textContent = "Could not load history: " + e.message;
+  }
+}
+async function downloadSessionMd(id) {
+  const base = serverUrl();
+  if (!base || !id) return;
+  try {
+    const res = await fetch(base + "/api/sessions/" + encodeURIComponent(id) + "/notes.md", { headers: authGetHeaders() });
+    if (res.status === 401) { clearSavedPassword(); showError("Wrong server password — enter it in Settings."); return; }
+    if (!res.ok) throw new Error("server error " + res.status);
+    const text = await res.text();
+    downloadText("notes-" + String(id).slice(0, 8) + ".md", text);
+  } catch (e) {
+    showError("Download failed: " + e.message);
+  }
+}
+const histRefreshBtn = document.getElementById("histRefreshBtn");
+if (histRefreshBtn) histRefreshBtn.addEventListener("click", loadHistory);
 tgTestBtn.addEventListener("click", tgTest);
 
 refreshSession();
@@ -1983,6 +2078,7 @@ fetch("/health").then((r) => r.json()).then((h) => {
   gateRequired = !!h.auth_required;
   if (gateRequired) void tryGateOnLoad();
   loadGroups();
+  loadHistory();
 }).catch(() => {
   showError(hostedOnAthan
     ? "Cannot reach the Athan server. Check your connection and reload the page."
