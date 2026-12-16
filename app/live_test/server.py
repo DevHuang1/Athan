@@ -8,14 +8,26 @@ Run with the raj-venv interpreter:
 """
 import argparse
 import json
+import os
+import sys
 import tempfile
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 MODEL_DIR = HERE.parents[1] / "model" / "Raj-1.7B" / "mlx"
 MAX_UPLOAD = 50 * 1024 * 1024  # 50 MB
+MAX_STRUCTURE = 5 * 1024 * 1024  # 5 MB of transcript JSON
+
+# Reuse the main Athan server's AI structuring (OpenRouter etc.). Importing
+# it also loads the project .env into this process (dev convenience; the
+# key itself is never sent to the browser — /health only reports a boolean).
+sys.path.insert(0, str(HERE.parents[1] / "server"))
+try:
+    import server as athan_server
+except Exception:
+    athan_server = None
 
 session = None
 load_seconds = None
@@ -56,11 +68,53 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": session is not None,
                 "model": str(MODEL_DIR),
                 "load_seconds": load_seconds,
+                "llm": bool(os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")),
+                "ai_model": os.environ.get("LLM_MODEL") or "gpt-4o-mini",
             })
         else:
             self._json({"error": "not found"}, 404)
 
+    def _handle_structure(self):
+        """POST /structure {text, title?, subject?} -> structured notes JSON.
+
+        Delegates to the main Athan server's llm_structure (OpenRouter /
+        any OpenAI-compatible API from .env / environment), with its
+        extractive fallback. Localhost dev tool only.
+        """
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > MAX_STRUCTURE:
+            self._json({"error": f"bad payload size: {length}"}, 400)
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            self._json({"error": "invalid JSON"}, 400)
+            return
+        text = (payload.get("text") or "").strip()
+        if not text:
+            self._json({"error": "empty transcript text"}, 400)
+            return
+        sess = {
+            "title": str(payload.get("title") or "Live test session"),
+            "subject": str(payload.get("subject") or ""),
+            "transcript_text": text,
+        }
+        if athan_server is None:
+            self._json({"error": "AI structuring module unavailable (server/server.py import failed)"}, 503)
+            return
+        try:
+            structured = athan_server.llm_structure(sess)
+            if structured is None:
+                structured = athan_server.fallback_structure(sess)
+        except Exception as e:
+            structured = athan_server.fallback_structure(sess)
+            structured["error"] = f"AI structuring failed ({e}); used fallback"
+        self._json(structured)
+
     def do_POST(self):
+        if self.path == "/structure":
+            self._handle_structure()
+            return
         if self.path != "/transcribe":
             self._json({"error": "not found"}, 404)
             return
@@ -96,7 +150,7 @@ def main():
     args = parser.parse_args()
 
     load_model()
-    server = HTTPServer((args.host, args.port), Handler)
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"Raj Live Test ready at http://{args.host}:{args.port}/  (Ctrl-C to stop)", flush=True)
     try:
         server.serve_forever()
