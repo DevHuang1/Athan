@@ -130,7 +130,8 @@ Notes:
 
 ## Railway server
 
-`server/server.py` is a dependency-free Python service. Endpoints:
+`server/server.py` is a small Python service (stdlib only, plus `psycopg` for
+Postgres). Endpoints:
 
 | Endpoint | Description |
 |---|---|
@@ -153,22 +154,29 @@ Notion pages or Telegram messages). All `/api/*` endpoints require the
 
 ### Deploy on Railway
 
-1. Push this repo (or use Railway's deploy-from-folder) and create a service
-   with **root directory `server/`** (it has a `Dockerfile`; Railway uses it
-   automatically). Port comes from Railway's `PORT` env var.
-2. Add a **Volume** mounted at `/data` and set `DATA_DIR=/data` — otherwise
-   the SQLite database (`athan.db`) is on ephemeral disk and sessions vanish
-   on redeploy. (For serious use, swap SQLite for Railway Postgres later.)
-3. Set the variables below (see table). Generate a public domain for the service.
-4. On your Mac, pass `--server-url https://<your-domain>` when recording
-   (or export `ATHAN_SERVER_URL`).
+The `athan` project is already set up: a `athan-server` service built from
+this GitHub repo (root directory `server/`) plus a `Postgres` database, with
+`DATABASE_URL` wired as `${{Postgres.DATABASE_URL}}` and a public domain.
+
+Setup from scratch:
+
+1. Create a project, add a **Postgres** database, and create a service from
+   this repo with **root directory `server/`** (it has a `Dockerfile`).
+2. On the service, set `DATABASE_URL` to the Postgres reference
+   (`${{Postgres.DATABASE_URL}}` from the dashboard's variable picker).
+   No Volume is needed: sessions live in Postgres. Without `DATABASE_URL`
+   the server falls back to SQLite in `DATA_DIR` (local dev).
+3. Set the remaining variables below (see table) and generate a domain.
+4. On your Mac, put the server URL + API token into the UI's Class settings,
+   or pass `--server-url`/`--api-token` on the CLI.
 
 ### Environment variables (server)
 
 | Variable | Required | Purpose |
 |---|---|---|
 | `API_TOKEN` | strongly recommended | shared secret; the client sends `Authorization: Bearer <token>` (set `ATHAN_API_TOKEN` locally or pass `--api-token`) |
-| `DATA_DIR` | for persistence | where `athan.db` lives (use `/data` with a Volume) |
+| `DATABASE_URL` | for Railway | Postgres connection string (on Railway: `${{Postgres.DATABASE_URL}}`). When set, SQLite/`DATA_DIR` is ignored |
+| `DATA_DIR` | local dev only | where the SQLite fallback `athan.db` lives |
 | `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | optional | AI structuring of notes (any OpenAI-compatible API). This project's preset: OpenRouter free — `LLM_BASE_URL=https://openrouter.ai/api/v1`, `LLM_MODEL=openrouter/free` (or pin e.g. `google/gemma-4-31b-it:free`). Long transcripts are chunked + consolidated. Without a key, a basic extractive fallback is used. Note free endpoints may log prompts |
 | `TRANSCRIPT_CLEANUP=1` / `TRANSCRIPT_CLEANUP_MAX_CHARS` | optional, on by default with an LLM key | correct ASR errors with the LLM before structuring; original transcript preserved; long transcripts skip cleanup unless the cap is raised |
 | `NOTION_TOKEN`, `NOTION_PARENT_PAGE_ID` | optional | create the structured notes page in Notion |
