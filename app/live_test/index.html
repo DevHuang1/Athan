@@ -245,6 +245,17 @@
     </div>
   </section>
 
+  <section class="card" aria-label="Telegram bot">
+    <div class="transcript-head">
+      <h2>Telegram bot</h2>
+      <span class="counts" id="tgStatus">Invite the bot to your classroom group, then find it here.</span>
+      <span class="spacer"></span>
+      <button class="btn" id="tgFindBtn" type="button">Find group chats</button>
+      <button class="btn" id="tgTestBtn" type="button" disabled>Send test message</button>
+    </div>
+    <div class="ai-chips" id="tgChats"></div>
+  </section>
+
   <section class="card" aria-label="Transcript">
     <div class="transcript-head">
       <h2>Transcript</h2>
@@ -868,6 +879,79 @@ document.getElementById("clearBtn").addEventListener("click", () => {
   segCountEl.textContent = "0";
 });
 
+// ------------------------------------------------------- Telegram bot setup
+const tgStatus = document.getElementById("tgStatus");
+const tgFindBtn = document.getElementById("tgFindBtn");
+const tgTestBtn = document.getElementById("tgTestBtn");
+const tgChats = document.getElementById("tgChats");
+
+function authGetHeaders() {
+  const t = apiTokenInput.value.trim();
+  return t ? { Authorization: "Bearer " + t } : {};
+}
+async function tgJson(path, body) {
+  const base = serverUrl();
+  if (!base) throw new Error("set the Athan server URL in Class settings first");
+  const res = await fetch(base + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: body === undefined ? authGetHeaders() : authHeaders(),
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (res.status === 401) throw new Error("unauthorized — paste your API token in Class settings");
+  if (!res.ok) throw new Error(data.error || ("server error " + res.status));
+  return data;
+}
+async function tgFind() {
+  tgStatus.textContent = "Looking for groups…";
+  tgChats.innerHTML = "";
+  try {
+    const data = await tgJson("/api/telegram/chats");
+    const chats = (data.chats || []).filter((c) => ["group", "supergroup", "channel"].includes(c.type));
+    if (!chats.length) {
+      tgStatus.textContent = "No group found yet. Invite the bot to the group, then press Find again.";
+      return;
+    }
+    chats.forEach((c) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn ai-chip";
+      b.textContent = c.title + " (" + c.id + ")";
+      if (String(data.current_chat_id) === String(c.id)) {
+        b.textContent += " ✓ saved";
+        b.disabled = true;
+        tgTestBtn.disabled = false;
+      }
+      b.addEventListener("click", () => tgSelect(c.id));
+      tgChats.appendChild(b);
+    });
+    tgStatus.textContent = "Pick the classroom group to deliver notes to:";
+  } catch (e) {
+    tgStatus.textContent = "Could not list chats: " + e.message;
+  }
+}
+async function tgSelect(chatId) {
+  try {
+    const data = await tgJson("/api/telegram/chat", { chat_id: chatId });
+    tgStatus.textContent = "Saved group: " + data.title + " (" + data.id + ")";
+    tgTestBtn.disabled = false;
+    tgChats.innerHTML = "";
+  } catch (e) {
+    tgStatus.textContent = "Could not save chat: " + e.message;
+  }
+}
+async function tgTest() {
+  tgStatus.textContent = "Sending test message…";
+  try {
+    await tgJson("/api/telegram/test", {});
+    tgStatus.textContent = "Test message sent to the group ✅";
+  } catch (e) {
+    tgStatus.textContent = "Test failed: " + e.message;
+  }
+}
+tgFindBtn.addEventListener("click", tgFind);
+tgTestBtn.addEventListener("click", tgTest);
+
 // Show whether the local model server is reachable.
 fetch("/health").then((r) => r.json()).then((h) => {
   if (h.ok) {
@@ -882,6 +966,10 @@ fetch("/health").then((r) => r.json()).then((h) => {
     aiStatusEl.textContent = aiConfigured
       ? "AI notes appear automatically here when recording stops."
       : "No AI key configured — set LLM_API_KEY in .env for AI notes (fallback otherwise).";
+    if (hostedOnAthan && h.telegram === false) {
+      tgFindBtn.disabled = true;
+      tgStatus.textContent = "Bot token not set on the server (Railway → athan-server → TELEGRAM_BOT_TOKEN).";
+    }
   } else {
     setStatus("Server starting…", "Waiting for the model to load.");
     serverPillText.textContent = "Model starting…";

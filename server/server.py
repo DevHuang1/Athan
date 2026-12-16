@@ -155,6 +155,7 @@ def _pg_db():
             "Install it with:  .venv/bin/pip install 'psycopg[binary]'") from e
     conn = PGConn(psycopg.connect(DATABASE_URL, row_factory=dict_row))
     conn.execute(SCHEMA)
+    conn.execute(SETTINGS_SCHEMA)
     cols = {r["column_name"] for r in conn.execute(
         "SELECT column_name FROM information_schema.columns WHERE table_name='sessions'").fetchall()}
     for col in MIGRATION_COLUMNS:
@@ -166,6 +167,34 @@ def _pg_db():
     return conn
 
 
+SETTINGS_SCHEMA = "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)"
+
+
+def get_setting(key, default=None):
+    """Runtime setting from the settings table (set from the UI), e.g. the
+    Telegram chat id. Falls back to default (usually an env var)."""
+    try:
+        conn = db()
+        try:
+            row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        finally:
+            conn.close()
+    except Exception:
+        return default
+    return (row["value"] if row and row["value"] else default)
+
+
+def set_setting(key, value):
+    conn = db()
+    try:
+        conn.execute("DELETE FROM settings WHERE key=?", (key,))
+        if value:
+            conn.execute("INSERT INTO settings (key, value) VALUES (?,?)", (key, value))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def db():
     if using_postgres():
         return _pg_db()
@@ -173,6 +202,7 @@ def db():
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute(SCHEMA)
+    conn.execute(SETTINGS_SCHEMA)
     # Migrations for DBs created before client_session_id/fingerprint existed.
     cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
     for col in MIGRATION_COLUMNS:
@@ -718,9 +748,66 @@ def create_notion_page(session, structured):
     return {"status": "ok", "via": "rest", "id": resp.get("id"), "url": resp.get("url")}
 
 
+def telegram_base():
+    return (os.environ.get("TELEGRAM_API_BASE") or "https://api.telegram.org").rstrip("/")
+
+
+def telegram_chat_id():
+    """UI-saved chat id wins; env var is the fallback."""
+    return get_setting("telegram_chat_id") or os.environ.get("TELEGRAM_CHAT_ID")
+
+
+def telegram_discover_chats():
+    """Chats the bot has seen in recent updates (groups show up as soon as
+    the bot is added to them). Returns (chats, current_chat_id)."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    if not token:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN is not set on the server")
+    resp = http_json(f"{telegram_base()}/bot{token}/getUpdates?timeout=0", retries=2)
+    if not resp.get("ok"):
+        raise RuntimeError(resp.get("description") or "getUpdates failed")
+    chats = {}
+    for update in resp.get("result") or []:
+        for key in ("message", "edited_message", "channel_post", "my_chat_member", "chat_member"):
+            obj = update.get(key)
+            if isinstance(obj, dict) and obj.get("chat"):
+                c = obj["chat"]
+                chats[c["id"]] = {"id": c["id"],
+                                  "title": c.get("title") or c.get("username") or str(c["id"]),
+                                  "type": c.get("type")}
+    return list(chats.values()), telegram_chat_id()
+
+
+def telegram_save_chat(chat_id):
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    if not token:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN is not set on the server")
+    info = http_json(f"{telegram_base()}/bot{token}/getChat?chat_id={chat_id}", retries=1)
+    if not info.get("ok"):
+        raise RuntimeError(info.get("description") or "getChat failed")
+    chat = info.get("result") or {}
+    set_setting("telegram_chat_id", str(chat.get("id") or chat_id))
+    return {"id": chat.get("id") or chat_id,
+            "title": chat.get("title") or chat.get("username") or str(chat_id)}
+
+
+def telegram_send_test():
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    chat_id = telegram_chat_id()
+    if not token or not chat_id:
+        raise RuntimeError("bot token or group chat id missing")
+    resp = http_json(f"{telegram_base()}/bot{token}/sendMessage",
+                     {"chat_id": chat_id,
+                      "text": "✅ Athan test message — the bot can post here.",
+                      "parse_mode": "HTML"})
+    if not resp.get("ok"):
+        raise RuntimeError(resp.get("description") or "sendMessage failed")
+    return {"ok": True, "message_id": (resp.get("result") or {}).get("message_id")}
+
+
 def send_telegram(session, structured, notion_url):
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    chat_id = telegram_chat_id()
     if not token or not chat_id:
         return {"status": "skipped", "detail": "TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"}
     esc = html_mod.escape
@@ -752,8 +839,7 @@ def send_telegram(session, structured, notion_url):
         text = candidate
     if not text:
         text = lines[0]
-    base = (os.environ.get("TELEGRAM_API_BASE") or "https://api.telegram.org").rstrip("/")
-    resp = http_json(f"{base}/bot{token}/sendMessage",
+    resp = http_json(f"{telegram_base()}/bot{token}/sendMessage",
                      {"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
     return {"status": "ok", "message_id": (resp.get("result") or {}).get("message_id")}
 
@@ -777,11 +863,11 @@ def _multipart(parts):
 def send_telegram_document(structured):
     """Send the notes as a .md file after the summary message."""
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    chat_id = telegram_chat_id()
     md = structured.get("markdown")
     if not token or not chat_id or not md:
         return {"status": "skipped"}
-    base = (os.environ.get("TELEGRAM_API_BASE") or "https://api.telegram.org").rstrip("/")
+    base = telegram_base()
     name = re.sub(r"[^\w\-.]+", "-", structured.get("title") or "notes").strip("-")[:60] or "notes"
     body, ctype = _multipart([
         ("chat_id", chat_id, None, None),
@@ -979,6 +1065,12 @@ class Handler(BaseHTTPRequestHandler):
         elif parts and parts[0] == "api" and not self._authorized():
             # Transcripts are personal data: /api/* GETs need the token too.
             self._json({"error": "unauthorized"}, 401)
+        elif parts == ["api", "telegram", "chats"]:
+            try:
+                chats, current = telegram_discover_chats()
+                self._json({"chats": chats, "current_chat_id": current})
+            except Exception as e:
+                self._json({"error": str(e)}, 502)
         elif parts == ["api", "sessions"]:
             conn = db()
             try:
@@ -1062,7 +1154,21 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "invalid JSON"}, 400)
             return
 
-        if self.path == "/api/sessions":
+        if self.path == "/api/telegram/chat":
+            chat_id = str(payload.get("chat_id") or "").strip()
+            if not chat_id:
+                self._json({"error": "chat_id is required"}, 400)
+                return
+            try:
+                self._json(telegram_save_chat(chat_id))
+            except Exception as e:
+                self._json({"error": str(e)}, 502)
+        elif self.path == "/api/telegram/test":
+            try:
+                self._json(telegram_send_test())
+            except Exception as e:
+                self._json({"error": str(e)}, 502)
+        elif self.path == "/api/sessions":
             sid = uuid.uuid4().hex
             t = now_iso()
             client_sid = (payload.get("client_session_id") or "").strip() or None
