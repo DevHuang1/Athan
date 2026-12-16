@@ -931,8 +931,13 @@ def send_telegram(session, structured, notion_url):
         text = candidate
     if not text:
         text = lines[0]
-    resp = http_json(f"{telegram_base()}/bot{token}/sendMessage",
-                     {"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
+    payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
+               "reply_markup": {"inline_keyboard": [[
+                   {"text": "📄 Download .md",
+                    "callback_data": f"notes:{session['id'][:16]}"},
+                   {"text": "📚 History", "callback_data": "hist"},
+               ]]}}
+    resp = http_json(f"{telegram_base()}/bot{token}/sendMessage", payload)
     return {"status": "ok", "message_id": (resp.get("result") or {}).get("message_id")}
 
 
@@ -963,10 +968,45 @@ def telegram_api(method, payload=None, timeout=60):
     return resp
 
 
-def telegram_send_message(chat_id, text):
-    return telegram_api("sendMessage", {
-        "chat_id": chat_id, "text": text, "parse_mode": "HTML",
-        "disable_web_page_preview": True})
+def telegram_send_message(chat_id, text, reply_markup=None):
+    payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
+               "disable_web_page_preview": True}
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    return telegram_api("sendMessage", payload)
+
+
+def _tg_menu_keyboard():
+    """Inline menu attached to help replies: tap instead of typing."""
+    return {"inline_keyboard": [[
+        {"text": "📚 History", "callback_data": "hist"},
+        {"text": "📥 Latest notes", "callback_data": "latest"},
+    ]]}
+
+
+def _tg_history_keyboard(rows):
+    """One button per session; tapping sends that session's .md file."""
+    buttons = []
+    for r in rows:
+        title = (r["title"] or "Class notes").strip()
+        if len(title) > 30:
+            title = title[:29] + "…"
+        buttons.append([{"text": f"📄 {title}",
+                         "callback_data": f"notes:{r['id'][:16]}"}])
+    return {"inline_keyboard": buttons} if buttons else None
+
+
+def telegram_answer_callback(callback_id, text=None):
+    """Acknowledge a button tap (best effort; stops the client's spinner)."""
+    if not callback_id:
+        return
+    payload = {"callback_query_id": callback_id}
+    if text:
+        payload["text"] = text[:200]
+    try:
+        telegram_api("answerCallbackQuery", payload, timeout=10)
+    except Exception:
+        pass
 
 
 def telegram_send_document_file(chat_id, filename, content, mime="text/markdown"):
@@ -1101,8 +1141,9 @@ def telegram_send_history(chat_id, args):
             lines.append(f"   {esc(r['subject'])}")
         lines.append(f"   {' · '.join(when)}")
         lines.append(f"   <code>{r['id'][:8]}</code> · .md")
-    lines += ["", "Send /notes &lt;id&gt; for the .md file, or /latest."]
-    telegram_send_message(chat_id, _tg_fit(lines))
+    lines += ["", "Tap a session below for its .md file, or send /notes &lt;id&gt;."]
+    telegram_send_message(chat_id, _tg_fit(lines),
+                          reply_markup=_tg_history_keyboard(rows))
 
 
 def telegram_send_notes(chat_id, args):
@@ -1156,7 +1197,8 @@ def telegram_handle_command(chat, text):
     cmd = parts[0].split("@")[0].lower()
     args = parts[1:]
     if cmd in ("/start", "/help"):
-        telegram_send_message(chat_id, _tg_help_text(chat))
+        telegram_send_message(chat_id, _tg_help_text(chat),
+                            reply_markup=_tg_menu_keyboard())
     elif cmd == "/chatid":
         telegram_send_message(chat_id, f"Chat id: <code>{chat_id}</code>")
     elif not _tg_allowed_chat(chat_id):
@@ -1172,13 +1214,46 @@ def telegram_handle_command(chat, text):
     elif cmd == "/pdf":
         telegram_send_message(
             chat_id, "PDF is made in the Athan web UI (open the notes → print → Save as PDF). "
-                     "I can send the .md file here: /notes &lt;id&gt;.")
+                     "I can send the .md file here: /notes &lt;id&gt;.",
+            reply_markup=_tg_menu_keyboard())
     else:
         telegram_send_message(chat_id, "Unknown command. /help lists what I can do.")
 
 
+def telegram_handle_callback(cb):
+    """Button taps on inline menus (callback_query updates)."""
+    chat = (cb.get("message") or {}).get("chat") or {}
+    if chat:
+        telegram_record_chat(chat)
+    chat_id = chat.get("id")
+    data = (cb.get("data") or "").strip()
+    telegram_answer_callback(cb.get("id"), "Working…" if data else None)
+    if data == "hist":
+        if _tg_allowed_chat(chat_id):
+            telegram_send_history(chat_id, [])
+        else:
+            telegram_send_message(chat_id, "⛔ Notes are only available in the classroom group.")
+    elif data == "latest":
+        if _tg_allowed_chat(chat_id):
+            telegram_send_notes(chat_id, [])
+        else:
+            telegram_send_message(chat_id, "⛔ Notes are only available in the classroom group.")
+    elif data.startswith("notes:"):
+        if _tg_allowed_chat(chat_id):
+            telegram_send_notes(chat_id, [data[len("notes:"):]])
+        else:
+            telegram_send_message(chat_id, "⛔ Notes are only available in the classroom group.")
+    elif data:
+        telegram_send_message(chat_id, "Unknown button. Send /help for options.")
+
+
 def telegram_handle_update(update):
-    """Handle one Telegram update: bot added to a chat, or a command message."""
+    """Handle one Telegram update: bot added to a chat, a command message,
+    or an inline-button tap."""
+    cb = update.get("callback_query")
+    if isinstance(cb, dict):
+        telegram_handle_callback(cb)
+        return
     my = update.get("my_chat_member")
     if isinstance(my, dict):
         chat = my.get("chat") or {}
@@ -1193,6 +1268,19 @@ def telegram_handle_update(update):
     if chat:
         telegram_record_chat(chat)
     text = (msg.get("text") or "").strip()
+    if not text.startswith("/") and "@" in text:
+        # In groups the bot only sees commands, mentions and replies
+        # (Telegram privacy mode), so "@bot history please" is treated
+        # like the matching command.
+        low = text.lower()
+        if "histor" in low:
+            text = "/history"
+        elif "latest" in low or "last" in low:
+            text = "/latest"
+        elif "note" in low:
+            text = "/notes"
+        elif "help" in low:
+            text = "/help"
     if text.startswith("/"):
         telegram_handle_command(chat, text)
 
@@ -1265,7 +1353,8 @@ def telegram_ensure_webhook():
                 "detail": "set TELEGRAM_WEBHOOK_URL (or deploy with a public domain); "
                           "for local dev use TELEGRAM_POLLING=1"}
     payload = {"url": url,
-               "allowed_updates": ["message", "channel_post", "my_chat_member"],
+               "allowed_updates": ["message", "channel_post", "my_chat_member",
+                                   "callback_query"],
                "secret_token": _webhook_secret()}
     telegram_api("setWebhook", payload, timeout=20)
     return {"status": "ok", "url": url}
@@ -1285,7 +1374,8 @@ def telegram_poll_loop():
     except Exception as e:
         print(f"Telegram polling: deleteWebhook failed ({e})", flush=True)
     offset = None
-    allowed = urllib.parse.quote(json.dumps(["message", "channel_post", "my_chat_member"]))
+    allowed = urllib.parse.quote(json.dumps(
+        ["message", "channel_post", "my_chat_member", "callback_query"]))
     while True:
         query = f"timeout=25&allowed_updates={allowed}"
         if offset is not None:
