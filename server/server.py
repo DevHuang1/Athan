@@ -8,8 +8,9 @@ Receives a class transcript from the local capture app, stores it, then:
   4. optionally fires AGENT_WEBHOOK_URL so an external AI agent (e.g. one wired
      with the Notion MCP server) can take over steps 2-3 itself.
 
-Stdlib only — no pip dependencies. Storage is SQLite under DATA_DIR
-(mount a Railway Volume there for persistence).
+Storage: Postgres when DATABASE_URL is set (Railway injects it from its
+Postgres service; needs psycopg), else SQLite under DATA_DIR for local dev.
+No other pip dependencies.
 """
 import argparse
 import hashlib
@@ -85,14 +86,91 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_client_id
 """
 
 
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
+MIGRATION_COLUMNS = ("client_session_id", "fingerprint", "cleaned_text", "clean_method")
+
+
+def using_postgres():
+    return bool(DATABASE_URL)
+
+
+def _pg_sql(sql):
+    """Convert sqlite-style placeholders to psycopg ones."""
+    return sql.replace("?", "%s")
+
+
+class _PGCursor:
+    def __init__(self, cur):
+        self.cur = cur
+
+    def fetchone(self):
+        return self.cur.fetchone()
+
+    def fetchall(self):
+        return self.cur.fetchall()
+
+    def __iter__(self):
+        return iter(self.cur)
+
+
+class PGConn:
+    """Minimal sqlite3.Connection-compatible wrapper over psycopg.
+
+    The rest of the server was written against sqlite3 (`?` placeholders,
+    executescript), so this adapter keeps one code path for both backends.
+    Rows are dicts (psycopg dict_row), which supports the same row["col"]
+    and dict(row) access used for sqlite3.Row.
+    """
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def execute(self, sql, params=()):
+        return _PGCursor(self.conn.execute(_pg_sql(sql), params))
+
+    def executescript(self, script):
+        for stmt in (s.strip() for s in script.split(";")):
+            if stmt:
+                self.conn.execute(stmt)
+
+    def commit(self):
+        self.conn.commit()
+
+    def close(self):
+        self.conn.close()
+
+
+def _pg_db():
+    try:
+        import psycopg
+        from psycopg.rows import dict_row
+    except ImportError as e:  # pragma: no cover
+        raise SystemExit(
+            "DATABASE_URL is set but psycopg is not installed. "
+            "Install it with:  .venv/bin/pip install 'psycopg[binary]'") from e
+    conn = PGConn(psycopg.connect(DATABASE_URL, row_factory=dict_row))
+    conn.execute(SCHEMA)
+    cols = {r["column_name"] for r in conn.execute(
+        "SELECT column_name FROM information_schema.columns WHERE table_name='sessions'").fetchall()}
+    for col in MIGRATION_COLUMNS:
+        if col not in cols:
+            conn.execute(f"ALTER TABLE sessions ADD COLUMN {col} TEXT")
+    conn.commit()
+    conn.executescript(INDEXES)
+    conn.commit()
+    return conn
+
+
 def db():
+    if using_postgres():
+        return _pg_db()
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute(SCHEMA)
     # Migrations for DBs created before client_session_id/fingerprint existed.
     cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
-    for col in ("client_session_id", "fingerprint", "cleaned_text", "clean_method"):
+    for col in MIGRATION_COLUMNS:
         if col not in cols:
             conn.execute(f"ALTER TABLE sessions ADD COLUMN {col} TEXT")
     conn.commit()
@@ -701,6 +779,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = [p for p in self.path.split("/") if p]
         if self.path in ("/health", "/"):
             self._json({"ok": True, "service": "Athan server",
+                        "storage": "postgres" if using_postgres() else "sqlite",
                         "llm": bool(os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")),
                         "notion": bool(os.environ.get("NOTION_TOKEN")),
                         "telegram": bool(os.environ.get("TELEGRAM_BOT_TOKEN"))})
@@ -803,7 +882,8 @@ def main():
     args = parser.parse_args()
     db().close()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
-    print(f"Athan server on http://{args.host}:{args.port}/ (data: {DATA_DIR})", flush=True)
+    print(f"Athan server on http://{args.host}:{args.port}/ "
+          f"(storage: {'postgres' if using_postgres() else DATA_DIR})", flush=True)
     print(f"  LLM: {'configured' if (os.environ.get('LLM_API_KEY') or os.environ.get('OPENAI_API_KEY')) else 'fallback (set LLM_API_KEY)'} | "
           f"Notion: {'configured' if os.environ.get('NOTION_TOKEN') else 'off'} | "
           f"Telegram: {'configured' if os.environ.get('TELEGRAM_BOT_TOKEN') else 'off'}", flush=True)
