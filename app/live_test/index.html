@@ -1003,6 +1003,20 @@ function ensurePassword(force) {
   }
   return cur;
 }
+function clearSavedPassword() {
+  apiTokenInput.value = "";
+  try { localStorage.removeItem("athan.apiToken"); } catch (e) {}
+  if (typeof tgRefreshHint === "function") tgRefreshHint();
+}
+// Cheap check that a saved password actually works (one tiny GET, no quota).
+async function verifySavedPassword() {
+  const base = serverUrl();
+  if (!base || !apiTokenInput.value.trim()) return true;
+  try {
+    const r = await fetch(base + "/api/telegram/groups", { headers: authHeaders() });
+    return r.status !== 401;
+  } catch (e) { return true; }
+}
 
 // -------- controls state --------
 function syncControls() {
@@ -1142,7 +1156,7 @@ async function transcribeBlob(blob, label) {
     if (tok) th.Authorization = "Bearer " + tok;
     const res = await fetch("/transcribe", { method: "POST", headers: th, body: blob });
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401) throw new Error("wrong server password — enter it in Settings (gear icon) or it will be asked again when you send");
+    if (res.status === 401) { clearSavedPassword(); throw new Error("wrong server password — it will be asked again when you send"); }
     if (!res.ok) throw new Error(data.error || ("server error " + res.status));
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     p.classList.remove("pending");
@@ -1157,7 +1171,11 @@ async function transcribeBlob(blob, label) {
     p.classList.add("failed");
     p.querySelector(".body").textContent = "Failed: " + e.message;
     updateCounts();
-    const tail = e.message && e.message.includes("ASR") ? "" : " Check the audio and server connection.";
+    const authMsg = /wrong server password|too many failed attempts/.test(e.message || "");
+    if (authMsg) clearSavedPassword(); // next Start/send will ask again
+    const tail = authMsg
+      ? " Stop, then Start recording again — it will ask for the correct password."
+      : (e.message && e.message.includes("ASR") ? "" : " Check the audio and server connection.");
     const sep = /[.!?]$/.test(e.message || "") ? "" : ".";
     showError("Transcription failed for " + label + ". " + e.message + sep + tail);
   }
@@ -1216,7 +1234,12 @@ async function startRecording() {
   syncControls();
   showError("");
   setStatus("Opening microphone…", "");
-  if (hostedOnAthan) ensurePassword(); // segments transcribe on the server during recording
+  if (hostedOnAthan) {
+    // Segments transcribe on the server during recording: make sure the
+    // saved password (if any) works, otherwise forget it and ask fresh.
+    if (apiTokenInput.value.trim() && !(await verifySavedPassword())) clearSavedPassword();
+    ensurePassword();
+  }
   let mic = null, ctx = null;
   try {
     mic = await navigator.mediaDevices.getUserMedia({
@@ -1513,7 +1536,7 @@ async function summarizeWithAi() {
       }),
     });
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401) throw new Error("wrong server password — enter it in Settings (gear icon)");
+    if (res.status === 401) { clearSavedPassword(); throw new Error("wrong server password — it will be asked again when you send"); }
     if (!res.ok) throw new Error(data.error || ("server error " + res.status));
     if (gen !== notesGen) { aiBusy = false; return; }
     lastAi = data;
@@ -1570,7 +1593,7 @@ async function uploadAndTrack() {
       });
     }
     data = await res.json().catch(() => ({}));
-    if (res.status === 401) throw new Error("wrong server password — update Server password in Settings");
+    if (res.status === 401) { clearSavedPassword(); throw new Error("wrong server password — it will be asked again when you send"); }
     if (!res.ok) throw new Error(data.error || ("server error " + res.status));
   } catch (e) {
     aiBusy = false;
@@ -1669,7 +1692,7 @@ async function tgJson(path, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401) throw new Error("wrong server password — update Server password in Settings and try again");
+  if (res.status === 401) { clearSavedPassword(); throw new Error("wrong server password — it will be asked again when you send"); }
   if (!res.ok) throw new Error(data.error || ("server error " + res.status));
   return data;
 }
