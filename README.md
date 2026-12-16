@@ -175,8 +175,12 @@ Postgres). Endpoints:
 Processing pipeline per session: **transcript clean-up** (LLM fixes ASR
 errors — misheard words, split Burmese syllables — while preserving
 `[MM:SS]` timestamps; original is always kept, disable with
-`TRANSCRIPT_CLEANUP=0`) → LLM structuring (long transcripts are chunked and
-consolidated; extractive fallback if no LLM key) → Notion page →
+`TRANSCRIPT_CLEANUP=0`) → LLM structuring — the notes **adapt to the
+subject** (the AI picks section headings such as Formulas/Code/Timeline/
+Grammar patterns that fit the lesson) and a ready-to-share **Markdown**
+version is attached to every result (the UI can download `.md` or print to
+PDF) (long transcripts are chunked and consolidated; extractive fallback if
+no LLM key) → Notion page →
 Telegram message → optional agent webhook. Every external step is skipped
 gracefully when its env vars are unset, and per-step status is recorded on
 the session. Re-uploads of the same session are deduplicated (no duplicate

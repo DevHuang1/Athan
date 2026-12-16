@@ -265,7 +265,9 @@
       <h2>AI notes</h2>
       <span class="counts" id="aiStatus">AI notes appear automatically here when recording stops.</span>
       <span class="spacer"></span>
-      <button class="btn" id="copyAiBtn" type="button" disabled>Copy AI notes (.md)</button>
+      <button class="btn" id="copyAiBtn" type="button" disabled>Copy</button>
+      <button class="btn" id="downloadAiBtn" type="button" disabled>Download .md</button>
+      <button class="btn" id="printAiBtn" type="button" disabled>Save as PDF</button>
     </div>
     <div id="aiOutput" class="ai-output" hidden></div>
   </section>
@@ -297,6 +299,8 @@ const serverPillText = document.getElementById("serverPillText");
 const aiStatusEl = document.getElementById("aiStatus");
 const aiOutputEl = document.getElementById("aiOutput");
 const copyAiBtn = document.getElementById("copyAiBtn");
+const downloadAiBtn = document.getElementById("downloadAiBtn");
+const printAiBtn = document.getElementById("printAiBtn");
 const subjectInput = document.getElementById("subjectInput");
 const titleInput = document.getElementById("titleInput");
 const serverUrlInput = document.getElementById("serverUrlInput");
@@ -369,6 +373,8 @@ function clearTranscript() {
   transcriptEl.innerHTML = '<p class="empty">Your transcript will appear here. Press Start and speak.</p>';
   lastAi = null;
   copyAiBtn.disabled = true;
+  downloadAiBtn.disabled = true;
+  printAiBtn.disabled = true;
   aiOutputEl.innerHTML = "";
   aiOutputEl.hidden = true;
   aiStatusEl.textContent = serverUrl()
@@ -603,6 +609,13 @@ function renderAi(data) {
   if (voc) aiOutputEl.appendChild(voc);
   const qs = aiListSection("Open questions", data.questions);
   if (qs) aiOutputEl.appendChild(qs);
+  // Subject-adaptive sections chosen by the AI (e.g. Formulas, Code,
+  // Timeline, Grammar patterns …).
+  for (const sec of data.sections || []) {
+    if (!sec || !sec.heading) continue;
+    const s = aiListSection(String(sec.heading), sec.items);
+    if (s) aiOutputEl.appendChild(s);
+  }
   if (data.cleaned_text) {
     const det = aiEl("details");
     det.appendChild(aiEl("summary", "", "Cleaned transcript (AI-corrected)"));
@@ -628,9 +641,72 @@ function aiToMarkdown(d) {
   sec("Vocabulary", (d.vocabulary || []).filter((v) => v && typeof v === "object")
     .map((v) => String(v.term || "").trim() + " — " + String(v.note || "").trim()));
   sec("Open questions", d.questions);
+  for (const s of d.sections || []) {
+    if (s && s.heading) sec(String(s.heading), s.items);
+  }
   lines.push("_Structured by AI · " + (d.method || "ai") + "_");
   if (d.cleaned_text) lines.push("", "## Cleaned transcript", "", String(d.cleaned_text));
   return lines.join("\n");
+}
+function aiMarkdown() {
+  if (!lastAi) return "";
+  return lastAi.markdown || aiToMarkdown(lastAi);
+}
+function mdToHtml(md) {
+  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const inline = (s) => esc(s)
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>");
+  const out = [];
+  let list = false;
+  for (const raw of String(md).split("\n")) {
+    const line = raw.trimEnd();
+    const closeList = () => { if (list) { out.push("</ul>"); list = false; } };
+    if (/^\s*-\s+/.test(line)) {
+      if (!list) { out.push("<ul>"); list = true; }
+      out.push("<li>" + inline(line.replace(/^\s*-\s+/, "")) + "</li>");
+      continue;
+    }
+    closeList();
+    if (!line.trim()) continue;
+    if (line.startsWith("### ")) out.push("<h3>" + inline(line.slice(4)) + "</h3>");
+    else if (line.startsWith("## ")) out.push("<h2>" + inline(line.slice(3)) + "</h2>");
+    else if (line.startsWith("# ")) out.push("<h1>" + inline(line.slice(2)) + "</h1>");
+    else if (line.startsWith("|")) out.push("<p class='tbl'>" + inline(line) + "</p>");
+    else if (line.trim() === "---") out.push("<hr>");
+    else out.push("<p>" + inline(line) + "</p>");
+  }
+  closeList();
+  return out.join("\n");
+}
+function downloadText(filename, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type: type || "text/markdown;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function notesFilename(ext) {
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  return "athan-notes-" + stamp + "." + ext;
+}
+function printNotes() {
+  const md = aiMarkdown();
+  if (!md) return;
+  const w = window.open("", "_blank");
+  if (!w) { showError("Pop-up blocked. Allow pop-ups for this page to save as PDF."); return; }
+  w.document.write(`<!DOCTYPE html><html><head><title>${(lastAi && lastAi.title || "Athan notes").replace(/</g, "")}</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans Myanmar", sans-serif; max-width: 720px; margin: 40px auto; padding: 0 20px; line-height: 1.65; color: #102a33; }
+  h1 { font-size: 26px; margin-bottom: 4px; } h2 { font-size: 17px; margin-top: 22px; border-bottom: 1px solid #d3e0e3; padding-bottom: 4px; } h3 { font-size: 15px; }
+  ul { padding-left: 22px; } li { margin: 4px 0; } code { background: #eef3f5; padding: 1px 5px; border-radius: 4px; font-size: 90%; }
+  .tbl { font-size: 12px; color: #5d7984; margin: 2px 0; } hr { border: none; border-top: 1px solid #d3e0e3; margin: 20px 0; }
+  @media print { body { margin: 12mm; } }
+</style></head><body>${mdToHtml(md)}</body></html>`);
+  w.document.close();
+  w.focus();
+  setTimeout(() => w.print(), 300);
 }
 async function summarizeWithAi() {
   const text = transcriptParts.join("\n").trim();
@@ -655,6 +731,8 @@ async function summarizeWithAi() {
     lastAi = data;
     renderAi(data);
     copyAiBtn.disabled = false;
+    downloadAiBtn.disabled = false;
+    printAiBtn.disabled = false;
     const cleaned = data.transcript_cleanup && data.transcript_cleanup.status === "ok";
     aiStatusEl.textContent = "Done · " + (data.method || "ai") + (cleaned ? " · transcript cleaned" : "");
   } catch (e) {
@@ -718,6 +796,8 @@ async function uploadAndTrack() {
       lastAi = shown;
       renderAi(shown);
       copyAiBtn.disabled = false;
+      downloadAiBtn.disabled = false;
+      printAiBtn.disabled = false;
       const tg = s.telegram_sent ? "Telegram ✓" : "Telegram off";
       aiStatusEl.textContent = "Done · " + (shown.method || "server") + " · " + tg
         + (s.error ? " · " + s.error : "");
@@ -741,9 +821,15 @@ function maybeAutoSummarize() {
 }
 copyAiBtn.addEventListener("click", async () => {
   if (!lastAi) return;
-  try { await navigator.clipboard.writeText(aiToMarkdown(lastAi)); aiStatusEl.textContent = "AI notes copied as Markdown."; }
+  try { await navigator.clipboard.writeText(aiMarkdown()); aiStatusEl.textContent = "AI notes copied as Markdown."; }
   catch (e) { showError("Copy failed: " + e.message); }
 });
+downloadAiBtn.addEventListener("click", () => {
+  const md = aiMarkdown();
+  if (!md) return;
+  downloadText(notesFilename("md"), md);
+});
+printAiBtn.addEventListener("click", printNotes);
 
 recordBtn.addEventListener("click", () => { recording ? stopRecording() : startRecording(); });
 
