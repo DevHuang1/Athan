@@ -70,7 +70,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     status TEXT, structured_json TEXT, notion_page_id TEXT, notion_url TEXT,
     telegram_sent INTEGER DEFAULT 0, agent_webhook_sent INTEGER DEFAULT 0,
     error TEXT, created_at TEXT, updated_at TEXT,
-    client_session_id TEXT, fingerprint TEXT
+    client_session_id TEXT, fingerprint TEXT,
+    cleaned_text TEXT, clean_method TEXT
 )
 """
 # Indexes are created in db() AFTER column migration, so pre-existing DBs
@@ -90,7 +91,7 @@ def db():
     conn.execute(SCHEMA)
     # Migrations for DBs created before client_session_id/fingerprint existed.
     cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
-    for col in ("client_session_id", "fingerprint"):
+    for col in ("client_session_id", "fingerprint", "cleaned_text", "clean_method"):
         if col not in cols:
             conn.execute(f"ALTER TABLE sessions ADD COLUMN {col} TEXT")
     conn.commit()
@@ -237,6 +238,102 @@ def fallback_structure(session):
         "vocabulary": [], "questions": [],
         "method": "extractive-fallback (set LLM_API_KEY for AI structuring)",
     }
+
+
+# -------------------------------------------------------- transcript cleanup
+_CLEAN_SYSTEM = (
+    "You correct errors in an automatic speech-to-text transcript of a class "
+    "lecture (mostly Burmese, sometimes mixed with English). The ASR output "
+    "may have misheard words, Burmese syllables split into unnatural pieces, "
+    "missing punctuation, and wrong English terms.\n"
+    "Rules:\n"
+    "1. Keep the language as spoken — Burmese stays Burmese, English stays "
+    "English. Do NOT translate or summarize.\n"
+    "2. Fix obvious recognition errors and join incorrectly split Burmese "
+    "syllables into natural words. Keep originally correct wording.\n"
+    "3. Keep every [MM:SS] timestamp marker exactly as-is and keep one "
+    "transcript line per input line.\n"
+    "4. Do not invent, add, remove or re-order content. Same information only.\n"
+    "5. Reply with ONLY the corrected transcript text — no explanation, no "
+    "markdown, no JSON."
+)
+
+
+def _llm_text(system, user, api_key, base, model):
+    """Plain-text variant of _llm_chat (for transcript correction)."""
+    payload = {
+        "model": model, "temperature": 0.1,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+    }
+    resp = http_json(f"{base}/chat/completions", payload,
+                     {"Authorization": f"Bearer {api_key}"})
+    text = (resp["choices"][0]["message"]["content"] or "").strip()
+    # Some models wrap plain output in a markdown code fence.
+    lines = text.splitlines()
+    if lines and lines[0].lstrip().startswith("```"):
+        lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    return text
+
+
+def clean_transcript(session):
+    """Fix ASR errors with the LLM before structuring.
+
+    Returns (cleaned_text, meta). cleaned_text is None when skipped/failed;
+    the original transcript is never modified or lost. Disable with
+    TRANSCRIPT_CLEANUP=0. Max input length is capped to protect free-tier
+    rate limits (TRANSCRIPT_CLEANUP_MAX_CHARS, default 50000).
+    """
+    api_key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    if not api_key:
+        return None, {"status": "skipped", "detail": "no LLM key — original transcript used"}
+    if os.environ.get("TRANSCRIPT_CLEANUP") in ("0", "false", "False"):
+        return None, {"status": "disabled", "detail": "TRANSCRIPT_CLEANUP=0"}
+    text = session.get("transcript_text") or ""
+    if not text.strip():
+        return None, {"status": "skipped", "detail": "empty transcript"}
+    max_chars = int(os.environ.get("TRANSCRIPT_CLEANUP_MAX_CHARS") or 50000)
+    base = (os.environ.get("LLM_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
+    model = os.environ.get("LLM_MODEL") or "gpt-4o-mini"
+    head = f"Subject: {session.get('subject','')}\nTitle: {session.get('title','')}\n\n"
+    if len(text) > max_chars:
+        return None, {"status": "skipped",
+                      "detail": f"transcript longer than {max_chars} chars — raise TRANSCRIPT_CLEANUP_MAX_CHARS to clean it"}
+    chunks = _split_transcript(text, max_chars=6000)
+    cleaned = []
+    for i, chunk in enumerate(chunks, 1):
+        part = _llm_text(_CLEAN_SYSTEM,
+                         f"{head}Correct this transcript chunk {i}/{len(chunks)}:\n{chunk}",
+                         api_key, base, model)
+        if part:
+            cleaned.append(part)
+    result = "\n".join(cleaned).strip()
+    if not result:
+        return None, {"status": "error", "detail": "LLM returned empty correction"}
+    return result, {"status": "ok", "method": f"llm-clean:{model}",
+                    "chunks": len(chunks), "chars_before": len(text),
+                    "chars_after": len(result)}
+
+
+def structure_with_cleanup(session):
+    """Clean ASR errors, then structure into notes.
+
+    Returns (structured, cleaned_text, clean_meta). Used by both the server
+    pipeline and the browser live-test /structure endpoint so both get the
+    same corrected transcript.
+    """
+    clean_text, clean_meta = clean_transcript(session)
+    notes_input = dict(session)
+    if clean_text:
+        notes_input["transcript_text"] = clean_text
+    structured = llm_structure(notes_input) or fallback_structure(notes_input)
+    structured["transcript_cleanup"] = clean_meta
+    return structured, clean_text, clean_meta
 
 
 # ------------------------------------------------------------------- delivery
@@ -422,7 +519,9 @@ def fire_agent_webhook(session, structured, notion):
     payload = {"event": "session.processed", "session_id": session["id"],
                "title": session.get("title"), "subject": session.get("subject"),
                "structured": structured, "notion": notion,
-               "transcript_text": session.get("transcript_text")}
+               "transcript_text": session.get("transcript_text"),
+               "cleaned_text": session.get("cleaned_text"),
+               "clean_method": session.get("clean_method")}
     headers = {}
     if os.environ.get("API_TOKEN"):
         headers["Authorization"] = f"Bearer {os.environ['API_TOKEN']}"
@@ -445,15 +544,34 @@ def process_session(session_id):
 
     errors = []
     delivery = {}
+    clean_text, clean_method = None, None
     try:
         try:
-            structured = llm_structure(session) or fallback_structure(session)
+            structured, clean_text, clean_meta = structure_with_cleanup(session)
+            clean_method = clean_meta.get("method")
+            if clean_meta.get("status") == "error":
+                errors.append(f"Transcript cleanup failed ({clean_meta.get('detail')}); used original transcript")
         except Exception as e:
             structured = fallback_structure(session)
+            structured["transcript_cleanup"] = {"status": "error", "detail": str(e)}
             errors.append(f"LLM structuring failed ({e}); used fallback")
     except Exception as e:  # pragma: no cover
         structured = fallback_structure(session)
+        structured["transcript_cleanup"] = {"status": "error", "detail": str(e)}
         errors.append(str(e))
+
+    if clean_text:
+        conn = db()
+        try:
+            conn.execute(
+                "UPDATE sessions SET cleaned_text=?, clean_method=?, updated_at=? WHERE id=?",
+                (clean_text, clean_method, now_iso(), session_id))
+            conn.commit()
+        finally:
+            conn.close()
+        # Make the corrected text available to downstream delivery steps.
+        session["cleaned_text"] = clean_text
+        session["clean_method"] = clean_method
 
     # If an external agent (e.g. one wired to the hosted Notion MCP +
     # Telegram) owns delivery, skip the built-ins to avoid duplicates.

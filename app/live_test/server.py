@@ -103,12 +103,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "AI structuring module unavailable (server/server.py import failed)"}, 503)
             return
         try:
-            structured = athan_server.llm_structure(sess)
-            if structured is None:
-                structured = athan_server.fallback_structure(sess)
+            # Same pipeline as the server: correct ASR errors first, then
+            # structure. cleaned_text is returned for the UI to display.
+            structured, clean_text, clean_meta = athan_server.structure_with_cleanup(sess)
+            structured["cleaned_text"] = clean_text or ""
         except Exception as e:
             structured = athan_server.fallback_structure(sess)
             structured["error"] = f"AI structuring failed ({e}); used fallback"
+            structured["cleaned_text"] = ""
+            structured["transcript_cleanup"] = {"status": "error", "detail": str(e)}
         self._json(structured)
 
     def do_POST(self):

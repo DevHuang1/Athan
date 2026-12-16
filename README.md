@@ -98,10 +98,13 @@ Notes:
 | `POST /api/sessions` | ingest a transcript (`{title, subject, started_at, transcript_text, segments}`), returns `202 {id}` and processes in the background |
 | `GET /api/sessions` | list stored sessions |
 | `GET /api/sessions/{id}` | full session incl. structured notes + delivery status |
-| `POST /api/sessions/{id}/process` | re-run structuring/delivery |
+| `POST /api/sessions/{id}/process` | re-run cleanup + structuring/delivery |
 
-Processing pipeline per session: LLM structuring (long transcripts are
-chunked and consolidated; extractive fallback if no LLM key) → Notion page →
+Processing pipeline per session: **transcript clean-up** (LLM fixes ASR
+errors — misheard words, split Burmese syllables — while preserving
+`[MM:SS]` timestamps; original is always kept, disable with
+`TRANSCRIPT_CLEANUP=0`) → LLM structuring (long transcripts are chunked and
+consolidated; extractive fallback if no LLM key) → Notion page →
 Telegram message → optional agent webhook. Every external step is skipped
 gracefully when its env vars are unset, and per-step status is recorded on
 the session. Re-uploads of the same session are deduplicated (no duplicate
@@ -127,6 +130,7 @@ Notion pages or Telegram messages). All `/api/*` endpoints require the
 | `API_TOKEN` | strongly recommended | shared secret; the client sends `Authorization: Bearer <token>` (set `ATHAN_API_TOKEN` locally or pass `--api-token`) |
 | `DATA_DIR` | for persistence | where `athan.db` lives (use `/data` with a Volume) |
 | `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | optional | AI structuring of notes (any OpenAI-compatible API). This project's preset: OpenRouter free — `LLM_BASE_URL=https://openrouter.ai/api/v1`, `LLM_MODEL=openrouter/free` (or pin e.g. `google/gemma-4-31b-it:free`). Long transcripts are chunked + consolidated. Without a key, a basic extractive fallback is used. Note free endpoints may log prompts |
+| `TRANSCRIPT_CLEANUP=1` / `TRANSCRIPT_CLEANUP_MAX_CHARS` | optional, on by default with an LLM key | correct ASR errors with the LLM before structuring; original transcript preserved; long transcripts skip cleanup unless the cap is raised |
 | `NOTION_TOKEN`, `NOTION_PARENT_PAGE_ID` | optional | create the structured notes page in Notion |
 | `NOTION_VIA_MCP=1` | optional | create the Notion page through the official Notion MCP server (`@notionhq/notion-mcp-server` over stdio) instead of REST; falls back to REST on failure |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | optional | post the summary into the classroom group |
