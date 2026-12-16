@@ -126,7 +126,7 @@ Notion pages or Telegram messages). All `/api/*` endpoints require the
 |---|---|---|
 | `API_TOKEN` | strongly recommended | shared secret; the client sends `Authorization: Bearer <token>` (set `ATHAN_API_TOKEN` locally or pass `--api-token`) |
 | `DATA_DIR` | for persistence | where `athan.db` lives (use `/data` with a Volume) |
-| `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | optional | AI structuring of notes (any OpenAI-compatible API; default `https://api.openai.com/v1`, `gpt-4o-mini`). Long transcripts are chunked + consolidated. Without a key, a basic extractive fallback is used |
+| `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | optional | AI structuring of notes (any OpenAI-compatible API). This project's preset: OpenRouter free — `LLM_BASE_URL=https://openrouter.ai/api/v1`, `LLM_MODEL=openrouter/free` (or pin e.g. `google/gemma-4-31b-it:free`). Long transcripts are chunked + consolidated. Without a key, a basic extractive fallback is used. Note free endpoints may log prompts |
 | `NOTION_TOKEN`, `NOTION_PARENT_PAGE_ID` | optional | create the structured notes page in Notion |
 | `NOTION_VIA_MCP=1` | optional | create the Notion page through the official Notion MCP server (`@notionhq/notion-mcp-server` over stdio) instead of REST; falls back to REST on failure |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | optional | post the summary into the classroom group |
