@@ -53,7 +53,30 @@ machine-specific). To move it anywhere (another folder or another Mac):
    `brew install uv`).
 3. Done — all paths inside the code are relative to the project folder.
 
-## Local usage
+## One-press UI (recommended)
+
+```bash
+./setup.sh        # one time
+```
+
+Then **double-click `Athan.command`** in Finder (it starts the local server and
+opens `http://127.0.0.1:8765/` in your browser). In the page:
+
+1. Fill **Class settings** once: Subject, Title, and (to use the full
+   pipeline) your **Athan server URL** + **API token**. They are remembered
+   in the browser on this Mac.
+2. Press **Start** before class and **Stop** after.
+3. Everything else is automatic: the Mac transcribes locally, then the
+   finished transcript is uploaded to your server, which stores it, runs AI
+   clean-up + structured notes, and posts to the classroom Telegram group.
+   The page shows the final notes and delivery status.
+
+Without a server URL the page still works fully offline: it shows AI notes
+locally (using the LLM configured in `.env`) without uploading anything.
+Keep the tab open for the period; the page holds a screen wake lock while
+recording. `lsof -ti :8765 | xargs kill` stops the local server.
+
+## Local usage (CLI)
 
 ```bash
 cd Athan

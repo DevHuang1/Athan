@@ -664,13 +664,29 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print(f"{self.command} {self.path} - {fmt % args}", flush=True)
 
+    def _cors(self):
+        # Lets the Athan browser UI (a local web page) call this API directly.
+        # Safe with the wildcard because auth uses the Authorization header,
+        # not cookies. Restrict with CORS_ALLOW_ORIGIN if preferred.
+        self.send_header("Access-Control-Allow-Origin",
+                         os.environ.get("CORS_ALLOW_ORIGIN") or "*")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Max-Age", "600")
+
     def _json(self, obj, status=200):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
+        self._cors()
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._cors()
+        self.end_headers()
 
     def _authorized(self):
         token = os.environ.get("API_TOKEN")

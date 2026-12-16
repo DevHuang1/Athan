@@ -97,10 +97,13 @@
   .track.seg .fill { background: var(--ink); opacity: 0.55; transition: width 0.2s linear; }
 
   label.field { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
-  select, input[type="file"] {
+  select, input[type="file"], input[type="text"], input[type="password"] {
     font: inherit; font-size: 14px; color: var(--ink);
     border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; background: #fff;
   }
+  .settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+  .settings-grid .wide { grid-column: 1 / -1; }
+  @media (max-width: 560px) { .settings-grid { grid-template-columns: 1fr; } }
   .btn {
     font: inherit; font-size: 14px; cursor: pointer;
     border: 1px solid var(--line); background: #fff; color: var(--ink);
@@ -166,7 +169,7 @@
     }
     body { background: radial-gradient(900px 420px at 15% -10%, #17353b 0%, transparent 60%), var(--bg); }
     #transcript { background: #102129; }
-    select, input[type="file"], .btn { background: #13272f; color: var(--ink); }
+    select, input[type="file"], input[type="text"], input[type="password"], .btn { background: #13272f; color: var(--ink); }
     .card { box-shadow: none; }
   }
 </style>
@@ -176,8 +179,8 @@
   <header>
     <div class="title-row">
       <div>
-        <h1>Athan Live Test</h1>
-        <p class="sub">Speak Burmese — including English words mixed in — and Raj transcribes it on this Mac.
+        <h1>Athan</h1>
+        <p class="sub">Press Start before class, Stop after. Transcription runs on this Mac; with a server URL set, the notes are stored and delivered automatically.
            <span class="my">မြန်မာစကားကို စာသားအဖြစ်။</span></p>
       </div>
       <span class="pill" id="serverPill"><span class="dotp"></span><span id="serverPillText">Checking server…</span></span>
@@ -221,6 +224,27 @@
     </div>
   </section>
 
+  <section class="card" aria-label="Class settings">
+    <div class="transcript-head">
+      <h2>Class settings</h2>
+      <span class="counts">Saved on this Mac. With a server URL, stopping a recording uploads it automatically.</span>
+    </div>
+    <div class="settings-grid">
+      <label class="field">Subject
+        <input type="text" id="subjectInput" placeholder="e.g. Physics" autocomplete="off">
+      </label>
+      <label class="field">Title
+        <input type="text" id="titleInput" placeholder="e.g. Chapter 4: Waves" autocomplete="off">
+      </label>
+      <label class="field wide">Athan server URL
+        <input type="text" id="serverUrlInput" placeholder="https://your-app.up.railway.app" autocomplete="off">
+      </label>
+      <label class="field wide">API token
+        <input type="password" id="apiTokenInput" placeholder="Same value as the server's API_TOKEN" autocomplete="off">
+      </label>
+    </div>
+  </section>
+
   <section class="card" aria-label="Transcript">
     <div class="transcript-head">
       <h2>Transcript</h2>
@@ -247,8 +271,8 @@
   </section>
 
   <p class="footer-note">Transcription runs fully locally via MLX (Raj-1.7B/mlx) — audio never leaves this machine.
-  Only the transcript text is sent to the AI provider you configured in <code>.env</code> (OpenRouter free by default) for the summary above.
-  For the full pipeline (upload → storage → Telegram), use <code>python -m app.main record</code> instead.</p>
+  Only the transcript text is sent for AI notes: to your Athan server when a server URL is set (it stores the session and delivers to Telegram),
+  otherwise to the AI provider configured in <code>.env</code>.</p>
 </main>
 
 <script>
@@ -273,12 +297,49 @@ const serverPillText = document.getElementById("serverPillText");
 const aiStatusEl = document.getElementById("aiStatus");
 const aiOutputEl = document.getElementById("aiOutput");
 const copyAiBtn = document.getElementById("copyAiBtn");
+const subjectInput = document.getElementById("subjectInput");
+const titleInput = document.getElementById("titleInput");
+const serverUrlInput = document.getElementById("serverUrlInput");
+const apiTokenInput = document.getElementById("apiTokenInput");
 let aiBusy = false, lastAi = null, aiConfigured = false;
 
 let stream = null, audioCtx = null, processor = null, sourceNode = null, gainNode = null, analyser = null;
 let recording = false, chunks = [], segmentTimer = null, segIndex = 0, queue = Promise.resolve();
 let transcriptParts = [];
-let recStartedAt = 0, segStartedAt = 0, tickTimer = null, rafId = null;
+let recStartedAt = 0, recStartedIso = "", segStartedAt = 0, tickTimer = null, rafId = null;
+let wakeLock = null;
+
+// -------- settings (persisted in this browser) --------
+const SETTINGS = [
+  [subjectInput, "athan.subject"], [titleInput, "athan.title"],
+  [serverUrlInput, "athan.serverUrl"], [apiTokenInput, "athan.apiToken"],
+];
+for (const [el, key] of SETTINGS) {
+  try { el.value = localStorage.getItem(key) || ""; } catch (e) {}
+  el.addEventListener("input", () => {
+    try { localStorage.setItem(key, el.value); } catch (e) {}
+  });
+}
+function serverUrl() { return serverUrlInput.value.trim().replace(/\/+$/, ""); }
+function authHeaders() {
+  const h = { "Content-Type": "application/json" };
+  const t = apiTokenInput.value.trim();
+  if (t) h.Authorization = "Bearer " + t;
+  return h;
+}
+
+async function acquireWakeLock() {
+  // Keep the screen (and the hour-long recording) awake; best effort.
+  try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); }
+  catch (e) {}
+}
+function releaseWakeLock() {
+  try { if (wakeLock) wakeLock.release(); } catch (e) {}
+  wakeLock = null;
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && recording && !wakeLock) acquireWakeLock();
+});
 
 function showError(msg) {
   errorEl.textContent = msg;
@@ -304,9 +365,10 @@ function clearTranscript() {
   copyAiBtn.disabled = true;
   aiOutputEl.innerHTML = "";
   aiOutputEl.hidden = true;
-  aiStatusEl.textContent = aiConfigured
-    ? "AI notes appear automatically here when recording stops."
-    : "Record or upload audio, then summarize.";
+  aiStatusEl.textContent = serverUrl()
+    ? "Notes will be uploaded to your server automatically when recording stops."
+    : (aiConfigured ? "AI notes appear automatically here when recording stops."
+                    : "Record or upload audio, then summarize.");
   updateCounts();
 }
 function addPending(label) {
@@ -448,7 +510,9 @@ async function startRecording() {
   recordBtn.classList.add("recording");
   recordLabel.textContent = "Stop";
   recStartedAt = Date.now();
+  recStartedIso = new Date(recStartedAt).toISOString().slice(0, 19);
   segStartedAt = recStartedAt;
+  acquireWakeLock();
   elapsedEl.textContent = "00:00";
   setStatus("Listening…", "Speak now — chunks are transcribed as they accumulate.");
   const every = parseInt(segmentSecSel.value, 10);
@@ -472,6 +536,7 @@ async function stopRecording() {
   if (src) src.disconnect();
   if (st) st.getTracks().forEach((t) => t.stop());
   if (ctx) ctx.close().catch(() => {});
+  releaseWakeLock();
   levelFill.style.width = "0%";
   segFill.style.width = "0%";
   levelMeter.setAttribute("aria-valuenow", "0");
@@ -593,11 +658,77 @@ async function summarizeWithAi() {
   }
   aiBusy = false;
 }
+async function uploadAndTrack() {
+  // One-press mode: send the finished session to the Athan server, which
+  // stores it, runs AI cleanup + notes, and delivers to Telegram/Notion.
+  // The page only shows the final result (panel hidden while it runs).
+  if (aiBusy) return;
+  const text = transcriptParts.join("\n").trim();
+  if (!text) return;
+  aiBusy = true;
+  aiOutputEl.innerHTML = "";
+  aiOutputEl.hidden = true;
+  const server = serverUrl();
+  const clientId = "ui-" + new Date().toISOString().replace(/[:.]/g, "-");
+  let data;
+  try {
+    aiStatusEl.textContent = "Uploading to server…";
+    const res = await fetch(server + "/api/sessions", {
+      method: "POST", headers: authHeaders(),
+      body: JSON.stringify({
+        title: titleInput.value.trim() || "Class session",
+        subject: subjectInput.value.trim(),
+        class_group: "",
+        started_at: recStartedIso || new Date().toISOString().slice(0, 19),
+        duration_sec: recStartedAt ? Math.round((Date.now() - recStartedAt) / 1000) : 0,
+        transcript_text: text,
+        segments: [],
+        client_session_id: clientId,
+      }),
+    });
+    data = await res.json();
+    if (!res.ok) throw new Error(data.error || ("server error " + res.status));
+  } catch (e) {
+    aiBusy = false;
+    showError("Upload to server failed (" + e.message + "). Showing local AI notes instead.");
+    summarizeWithAi();
+    return;
+  }
+  aiStatusEl.textContent = "Processing on server… (AI notes + delivery)";
+  for (let i = 0; i < 400; i++) {   // ~20 min max
+    await new Promise((r) => setTimeout(r, 3000));
+    let s;
+    try {
+      const r = await fetch(server + "/api/sessions/" + data.id,
+                            { headers: apiTokenInput.value.trim()
+                                ? { Authorization: "Bearer " + apiTokenInput.value.trim() } : {} });
+      if (!r.ok) continue;
+      s = await r.json();
+    } catch (e) { continue; }
+    if (s.status === "done") {
+      const shown = Object.assign({}, s.structured || {});
+      if (s.cleaned_text) shown.cleaned_text = s.cleaned_text;
+      lastAi = shown;
+      renderAi(shown);
+      copyAiBtn.disabled = false;
+      const tg = s.telegram_sent ? "Telegram ✓" : "Telegram off";
+      aiStatusEl.textContent = "Done · " + (shown.method || "server") + " · " + tg
+        + (s.error ? " · " + s.error : "");
+      aiBusy = false;
+      return;
+    }
+  }
+  aiStatusEl.textContent = "Server is still processing — check the Athan server dashboard for session " + data.id.slice(0, 8);
+  aiBusy = false;
+}
+
 function maybeAutoSummarize() {
   // Always automatic: right after recording/upload finishes, send the
   // transcript to the AI in the background and show only the final
   // formatted notes (panel stays hidden while structuring runs).
-  if (transcriptParts.join("").trim()) summarizeWithAi();
+  if (!transcriptParts.join("").trim()) return;
+  if (serverUrl()) uploadAndTrack();
+  else summarizeWithAi();
 }
 copyAiBtn.addEventListener("click", async () => {
   if (!lastAi) return;
