@@ -236,6 +236,12 @@
       <label class="field">Title
         <input type="text" id="titleInput" placeholder="e.g. Chapter 4: Waves" autocomplete="off">
       </label>
+      <label class="field">Recorded by
+        <input type="text" id="recorderInput" placeholder="e.g. Teacher Aung" autocomplete="off">
+      </label>
+      <label class="field">Send to group
+        <select id="groupSelect"><option value="">Default group (set on server)</option></select>
+      </label>
       <label class="field wide">Athan server URL
         <input type="text" id="serverUrlInput" placeholder="https://your-app.up.railway.app" autocomplete="off">
       </label>
@@ -314,6 +320,8 @@ const downloadAiBtn = document.getElementById("downloadAiBtn");
 const printAiBtn = document.getElementById("printAiBtn");
 const subjectInput = document.getElementById("subjectInput");
 const titleInput = document.getElementById("titleInput");
+const recorderInput = document.getElementById("recorderInput");
+const groupSelect = document.getElementById("groupSelect");
 const serverUrlInput = document.getElementById("serverUrlInput");
 const apiTokenInput = document.getElementById("apiTokenInput");
 let aiBusy = false, lastAi = null, aiConfigured = false;
@@ -327,6 +335,7 @@ let wakeLock = null;
 // -------- settings (persisted in this browser) --------
 const SETTINGS = [
   [subjectInput, "athan.subject"], [titleInput, "athan.title"],
+  [recorderInput, "athan.recorder"],
   [serverUrlInput, "athan.serverUrl"], [apiTokenInput, "athan.apiToken"],
 ];
 for (const [el, key] of SETTINGS) {
@@ -334,6 +343,30 @@ for (const [el, key] of SETTINGS) {
   el.addEventListener("input", () => {
     try { localStorage.setItem(key, el.value); } catch (e) {}
   });
+}
+try { groupSelect.value = localStorage.getItem("athan.groupId") || ""; } catch (e) {}
+groupSelect.addEventListener("change", () => {
+  try { localStorage.setItem("athan.groupId", groupSelect.value); } catch (e) {}
+});
+async function loadGroups() {
+  // Populate the "Send to group" picker with the groups saved on the server.
+  const base = serverUrl();
+  if (!base) return;
+  try {
+    const res = await fetch(base + "/api/telegram/groups", { headers: authGetHeaders() });
+    if (!res.ok) return;
+    const data = await res.json();
+    const keep = groupSelect.value || (localStorage.getItem("athan.groupId") || "");
+    groupSelect.innerHTML = '<option value="">Default group (set on server)</option>';
+    for (const g of data.groups || []) {
+      const o = document.createElement("option");
+      o.value = String(g.id);
+      o.textContent = g.title + (String(g.id) === String(data.default_chat_id) ? " (default)" : "");
+      groupSelect.appendChild(o);
+    }
+    groupSelect.value = keep;
+    if (groupSelect.value !== keep) groupSelect.value = "";
+  } catch (e) {}
 }
 let hostedOnAthan = false; // true when this page itself is served by the Athan server
 function serverUrl() {
@@ -780,6 +813,8 @@ async function uploadAndTrack() {
         transcript_text: text,
         segments: [],
         client_session_id: clientId,
+        recorder: recorderInput.value.trim(),
+        chat_id: groupSelect.value || null,
       }),
     });
     data = await res.json();
@@ -936,6 +971,7 @@ async function tgSelect(chatId) {
     tgStatus.textContent = "Saved group: " + data.title + " (" + data.id + ")";
     tgTestBtn.disabled = false;
     tgChats.innerHTML = "";
+    loadGroups();
   } catch (e) {
     tgStatus.textContent = "Could not save chat: " + e.message;
   }
@@ -970,6 +1006,7 @@ fetch("/health").then((r) => r.json()).then((h) => {
       tgFindBtn.disabled = true;
       tgStatus.textContent = "Bot token not set on the server (Railway → athan-server → TELEGRAM_BOT_TOKEN).";
     }
+    loadGroups();
   } else {
     setStatus("Server starting…", "Waiting for the model to load.");
     serverPillText.textContent = "Model starting…";

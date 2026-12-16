@@ -28,6 +28,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from datetime import datetime, timezone
@@ -75,7 +76,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     telegram_sent INTEGER DEFAULT 0, agent_webhook_sent INTEGER DEFAULT 0,
     error TEXT, created_at TEXT, updated_at TEXT,
     client_session_id TEXT, fingerprint TEXT,
-    cleaned_text TEXT, clean_method TEXT
+    cleaned_text TEXT, clean_method TEXT,
+    recorder TEXT, chat_id TEXT
 )
 """
 # Indexes are created in db() AFTER column migration, so pre-existing DBs
@@ -89,7 +91,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_client_id
 
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
-MIGRATION_COLUMNS = ("client_session_id", "fingerprint", "cleaned_text", "clean_method")
+MIGRATION_COLUMNS = ("client_session_id", "fingerprint", "cleaned_text", "clean_method",
+                     "recorder", "chat_id")
 # The one-press web UI, served at "/" (also used by the local live-test server).
 UI_PATH = Path(os.environ.get("UI_PATH")
                or Path(__file__).resolve().parent.parent / "app" / "live_test" / "index.html")
@@ -574,11 +577,19 @@ def clean_transcript(session):
     chunks = _split_transcript(text)
     cleaned = []
     for i, chunk in enumerate(chunks, 1):
-        part = _llm_text(_CLEAN_SYSTEM,
-                         f"{head}Correct this transcript chunk {i}/{len(chunks)}:\n{chunk}",
-                         api_key, base, model)
-        if part:
-            cleaned.append(part)
+        part = ""
+        for _attempt in range(2):  # free models sometimes return nothing
+            part = _llm_text(_CLEAN_SYSTEM,
+                             f"{head}Correct this transcript chunk {i}/{len(chunks)}:\n{chunk}",
+                             api_key, base, model)
+            if part:
+                break
+        if not part:
+            # Never keep a partial correction: a missing chunk would silently
+            # drop part of the lecture from the notes. Use the original.
+            return None, {"status": "error",
+                          "detail": f"empty correction for chunk {i}/{len(chunks)}"}
+        cleaned.append(part)
     result = "\n".join(cleaned).strip()
     if not result:
         return None, {"status": "error", "detail": "LLM returned empty correction"}
@@ -752,29 +763,82 @@ def telegram_base():
     return (os.environ.get("TELEGRAM_API_BASE") or "https://api.telegram.org").rstrip("/")
 
 
-def telegram_chat_id():
-    """UI-saved chat id wins; env var is the fallback."""
+def telegram_chat_id(session=None):
+    """Per-session group (chosen in the UI) wins, then the UI-saved default,
+    then the env var."""
+    if session and session.get("chat_id"):
+        return str(session["chat_id"])
     return get_setting("telegram_chat_id") or os.environ.get("TELEGRAM_CHAT_ID")
+
+
+def telegram_groups():
+    """Groups known to the UI: [{'id', 'title'}], with the current default."""
+    try:
+        groups = json.loads(get_setting("telegram_groups") or "[]")
+    except Exception:
+        groups = []
+    default = telegram_chat_id()
+    if default and not any(str(g.get("id")) == str(default) for g in groups):
+        groups.insert(0, {"id": default, "title": "Default group"})
+    return {"groups": groups, "default_chat_id": default}
+
+
+def telegram_recorded_chats():
+    """Chats seen in received updates (webhook or polling), newest first."""
+    try:
+        data = json.loads(get_setting("telegram_chats") or "[]")
+    except Exception:
+        return []
+    return [c for c in data if isinstance(c, dict) and c.get("id") is not None]
+
+
+def telegram_record_chat(chat):
+    """Remember a chat from an update so the UI can list it later.
+
+    Needed with a webhook active: Telegram refuses getUpdates then, so the
+    chat-picker in the web UI reads these recorded chats instead.
+    """
+    if not isinstance(chat, dict) or chat.get("id") is None:
+        return
+    entry = {"id": chat["id"],
+             "title": chat.get("title") or chat.get("username")
+                      or chat.get("first_name") or str(chat["id"]),
+             "type": chat.get("type")}
+    chats = [c for c in telegram_recorded_chats() if c["id"] != entry["id"]]
+    if not chats or chats[0] != entry:
+        set_setting("telegram_chats", json.dumps([entry] + chats, ensure_ascii=False))
 
 
 def telegram_discover_chats():
     """Chats the bot has seen in recent updates (groups show up as soon as
-    the bot is added to them). Returns (chats, current_chat_id)."""
+    the bot is added to them). Returns (chats, current_chat_id).
+
+    With a webhook active (the Railway deployment) getUpdates is refused by
+    Telegram, so this falls back to the chats recorded from webhook updates.
+    """
+    chats = {c["id"]: c for c in telegram_recorded_chats()}
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    if not token:
+    if not token and not chats:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is not set on the server")
-    resp = http_json(f"{telegram_base()}/bot{token}/getUpdates?timeout=0", retries=2)
-    if not resp.get("ok"):
-        raise RuntimeError(resp.get("description") or "getUpdates failed")
-    chats = {}
-    for update in resp.get("result") or []:
-        for key in ("message", "edited_message", "channel_post", "my_chat_member", "chat_member"):
-            obj = update.get(key)
-            if isinstance(obj, dict) and obj.get("chat"):
-                c = obj["chat"]
-                chats[c["id"]] = {"id": c["id"],
-                                  "title": c.get("title") or c.get("username") or str(c["id"]),
-                                  "type": c.get("type")}
+    if token:
+        try:
+            resp = http_json(f"{telegram_base()}/bot{token}/getUpdates?timeout=0", retries=2)
+            if not resp.get("ok"):
+                raise RuntimeError(resp.get("description") or "getUpdates failed")
+            for update in resp.get("result") or []:
+                for key in ("message", "edited_message", "channel_post", "my_chat_member", "chat_member"):
+                    obj = update.get(key)
+                    if isinstance(obj, dict) and obj.get("chat"):
+                        c = obj["chat"]
+                        chats[c["id"]] = {"id": c["id"],
+                                          "title": c.get("title") or c.get("username") or str(c["id"]),
+                                          "type": c.get("type")}
+                        telegram_record_chat(c)
+        except Exception:
+            if not chats:
+                raise
+            # Webhook (or polling) is consuming updates: use recorded chats.
+            print("Telegram getUpdates unavailable; using recorded chats", flush=True)
     return list(chats.values()), telegram_chat_id()
 
 
@@ -786,9 +850,15 @@ def telegram_save_chat(chat_id):
     if not info.get("ok"):
         raise RuntimeError(info.get("description") or "getChat failed")
     chat = info.get("result") or {}
-    set_setting("telegram_chat_id", str(chat.get("id") or chat_id))
-    return {"id": chat.get("id") or chat_id,
-            "title": chat.get("title") or chat.get("username") or str(chat_id)}
+    saved_id = str(chat.get("id") or chat_id)
+    saved_title = chat.get("title") or chat.get("username") or saved_id
+    set_setting("telegram_chat_id", saved_id)
+    # Keep a pickable list of groups for the per-recording dropdown.
+    groups = telegram_groups()["groups"]
+    groups = [g for g in groups if str(g.get("id")) != saved_id]
+    groups.insert(0, {"id": saved_id, "title": saved_title})
+    set_setting("telegram_groups", json.dumps(groups[:20], ensure_ascii=False))
+    return {"id": saved_id, "title": saved_title}
 
 
 def telegram_send_test():
@@ -807,7 +877,7 @@ def telegram_send_test():
 
 def send_telegram(session, structured, notion_url):
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat_id = telegram_chat_id()
+    chat_id = telegram_chat_id(session)
     if not token or not chat_id:
         return {"status": "skipped", "detail": "TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"}
     esc = html_mod.escape
@@ -860,24 +930,50 @@ def _multipart(parts):
     return b"".join(body), f"multipart/form-data; boundary={boundary}"
 
 
-def send_telegram_document(structured):
-    """Send the notes as a .md file after the summary message."""
+def telegram_api(method, payload=None, timeout=60):
+    """Call one Telegram Bot API method; raises with Telegram's description."""
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat_id = telegram_chat_id()
-    md = structured.get("markdown")
-    if not token or not chat_id or not md:
-        return {"status": "skipped"}
-    base = telegram_base()
-    name = re.sub(r"[^\w\-.]+", "-", structured.get("title") or "notes").strip("-")[:60] or "notes"
+    if not token:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN is not set on the server")
+    resp = http_json(f"{telegram_base()}/bot{token}/{method}", payload, timeout=timeout)
+    if not resp.get("ok"):
+        raise RuntimeError(resp.get("description") or f"Telegram {method} failed")
+    return resp
+
+
+def telegram_send_message(chat_id, text):
+    return telegram_api("sendMessage", {
+        "chat_id": chat_id, "text": text, "parse_mode": "HTML",
+        "disable_web_page_preview": True})
+
+
+def telegram_send_document_file(chat_id, filename, content, mime="text/markdown"):
+    """Upload a document (the .md notes) to a chat via sendDocument."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    if not token:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN is not set on the server")
     body, ctype = _multipart([
-        ("chat_id", chat_id, None, None),
-        ("document", md.encode("utf-8"), f"{name}.md", "text/markdown"),
+        ("chat_id", str(chat_id), None, None),
+        ("document", content, filename, mime),
     ])
-    req = urllib.request.Request(f"{base}/bot{token}/sendDocument", data=body, method="POST")
+    req = urllib.request.Request(f"{telegram_base()}/bot{token}/sendDocument",
+                                 data=body, method="POST")
     req.add_header("Content-Type", ctype)
     with urllib.request.urlopen(req, timeout=120) as resp:
         result = json.loads(resp.read().decode("utf-8"))
+    if not result.get("ok"):
+        raise RuntimeError(result.get("description") or "sendDocument failed")
     return {"status": "ok", "message_id": (result.get("result") or {}).get("message_id")}
+
+
+def send_telegram_document(structured, session=None):
+    """Send the notes as a .md file after the summary message."""
+    chat_id = telegram_chat_id(session)
+    md = structured.get("markdown")
+    if not chat_id or not md:
+        return {"status": "skipped"}
+    name = re.sub(r"[^\w\-.]+", "-", structured.get("title") or "notes").strip("-")[:60] or "notes"
+    return telegram_send_document_file(chat_id, f"{name}.md", md.encode("utf-8"), "text/markdown")
 
 
 def fire_agent_webhook(session, structured, notion):
@@ -972,7 +1068,7 @@ def process_session(session_id):
         errors.append(f"Telegram: {e}")
 
     try:
-        delivery["telegram_document"] = send_telegram_document(structured)
+        delivery["telegram_document"] = send_telegram_document(structured, session)
     except Exception as e:
         delivery["telegram_document"] = {"status": "error", "detail": str(e)}
         errors.append(f"Telegram document: {e}")
@@ -1071,6 +1167,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"chats": chats, "current_chat_id": current})
             except Exception as e:
                 self._json({"error": str(e)}, 502)
+        elif parts == ["api", "telegram", "groups"]:
+            self._json(telegram_groups())
         elif parts == ["api", "sessions"]:
             conn = db()
             try:
@@ -1194,13 +1292,15 @@ class Handler(BaseHTTPRequestHandler):
                 conn.execute(
                     "INSERT INTO sessions (id,title,subject,class_group,started_at,"
                     "duration_sec,transcript_text,segments_json,status,created_at,updated_at,"
-                    "client_session_id,fingerprint) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "client_session_id,fingerprint,recorder,chat_id) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (sid, payload.get("title", ""), payload.get("subject", ""),
                      payload.get("class_group", ""), payload.get("started_at", ""),
                      payload.get("duration_sec", 0), payload.get("transcript_text", ""),
                      json.dumps(payload.get("segments") or [], ensure_ascii=False),
-                     "received", t, t, client_sid, fingerprint))
+                     "received", t, t, client_sid, fingerprint,
+                     (payload.get("recorder") or "").strip()[:200],
+                     (str(payload.get("chat_id")) if payload.get("chat_id") else None)))
                 conn.commit()
             finally:
                 conn.close()
