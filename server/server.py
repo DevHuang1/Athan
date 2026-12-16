@@ -931,9 +931,12 @@ def send_telegram(session, structured, notion_url):
         text = candidate
     if not text:
         text = lines[0]
+    _btn_text = _tg_button_label(
+        structured.get("title") or session.get("title"),
+        session.get("started_at") or session.get("created_at"))
     payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
                "reply_markup": {"inline_keyboard": [[
-                   {"text": "📄 Download .md",
+                   {"text": _btn_text,
                     "callback_data": f"notes:{session['id'][:16]}"},
                    {"text": "📚 History", "callback_data": "hist"},
                ]]}}
@@ -976,11 +979,55 @@ def telegram_send_message(chat_id, text, reply_markup=None):
     return telegram_api("sendMessage", payload)
 
 
+_TG_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+              "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def _tg_short_date(value):
+    """ISO timestamp -> '12 Dec' (for compact button labels)."""
+    if not value:
+        return ""
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc)
+        return f"{dt.day} {_TG_MONTHS[dt.month - 1]}"
+    except Exception:
+        return ""
+
+
+def _tg_button_label(title, when_value, icon="📄", budget=38):
+    """'📄 Physics Waves · 12 Dec' — session name + short timestamp."""
+    title = (title or "Class notes").strip()
+    when = _tg_short_date(when_value)
+    suffix = f" · {when}" if when else ""
+    room = max(12, budget - len(suffix))
+    if len(title) > room:
+        title = title[:room - 1] + "…"
+    return f"{icon} {title}{suffix}"
+
+
 def _tg_menu_keyboard():
     """Inline menu attached to help replies: tap instead of typing."""
+    latest = "📥 Latest notes"
+    try:
+        conn = db()
+        try:
+            row = conn.execute(
+                "SELECT title,started_at,created_at FROM sessions "
+                "WHERE structured_json IS NOT NULL AND structured_json != '' "
+                "ORDER BY created_at DESC LIMIT 1").fetchone()
+        finally:
+            conn.close()
+        if row:
+            latest = _tg_button_label(row["title"],
+                                      row["started_at"] or row["created_at"],
+                                      icon="📥", budget=34)
+    except Exception:
+        pass
     return {"inline_keyboard": [[
         {"text": "📚 History", "callback_data": "hist"},
-        {"text": "📥 Latest notes", "callback_data": "latest"},
+        {"text": latest, "callback_data": "latest"},
     ]]}
 
 
@@ -988,10 +1035,8 @@ def _tg_history_keyboard(rows):
     """One button per session; tapping sends that session's .md file."""
     buttons = []
     for r in rows:
-        title = (r["title"] or "Class notes").strip()
-        if len(title) > 30:
-            title = title[:29] + "…"
-        buttons.append([{"text": f"📄 {title}",
+        buttons.append([{"text": _tg_button_label(
+                            r["title"], r["started_at"] or r["created_at"]),
                          "callback_data": f"notes:{r['id'][:16]}"}])
     return {"inline_keyboard": buttons} if buttons else None
 
