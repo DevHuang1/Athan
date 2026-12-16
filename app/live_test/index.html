@@ -238,9 +238,8 @@
   <section class="card" aria-label="AI structured notes">
     <div class="transcript-head">
       <h2>AI notes</h2>
-      <span class="counts" id="aiStatus">Record or upload audio, then summarize.</span>
+      <span class="counts" id="aiStatus">AI notes appear automatically here when recording stops.</span>
       <span class="spacer"></span>
-      <label class="check"><input type="checkbox" id="aiAuto" checked> Auto-summarize on stop</label>
       <button class="btn" id="copyAiBtn" type="button" disabled>Copy AI notes (.md)</button>
       <button class="btn primary" id="aiBtn" type="button" disabled>Summarize with AI</button>
     </div>
@@ -272,7 +271,6 @@ const autoscrollEl = document.getElementById("autoscroll");
 const serverPill = document.getElementById("serverPill");
 const serverPillText = document.getElementById("serverPillText");
 const aiBtn = document.getElementById("aiBtn");
-const aiAutoEl = document.getElementById("aiAuto");
 const aiStatusEl = document.getElementById("aiStatus");
 const aiOutputEl = document.getElementById("aiOutput");
 const copyAiBtn = document.getElementById("copyAiBtn");
@@ -309,7 +307,7 @@ function clearTranscript() {
   aiOutputEl.innerHTML = "";
   aiOutputEl.hidden = true;
   aiStatusEl.textContent = aiConfigured
-    ? "AI ready — record or upload audio, then summarize."
+    ? "AI notes appear automatically here when recording stops."
     : "Record or upload audio, then summarize.";
   updateCounts();
 }
@@ -548,12 +546,13 @@ async function summarizeWithAi() {
   if (!text) { showError("Nothing to summarize yet — record or upload audio first."); return; }
   aiBusy = true;
   aiBtn.disabled = true;
+  // Background mode: keep the panel hidden while the AI runs; only the
+  // final formatted notes are shown. One small status line tracks progress.
   aiStatusEl.textContent = aiConfigured
-    ? "AI is structuring your transcript… free tier can take 10–40s."
-    : "No AI key configured — showing basic fallback notes soon.";
+    ? "Summarizing in background…"
+    : "No AI key configured — basic fallback notes in background…";
   aiOutputEl.innerHTML = "";
-  aiOutputEl.appendChild(aiEl("p", "ai-empty", "Structuring with AI…"));
-  aiOutputEl.hidden = false;
+  aiOutputEl.hidden = true;
   try {
     const res = await fetch("/structure", {
       method: "POST",
@@ -569,13 +568,17 @@ async function summarizeWithAi() {
   } catch (e) {
     aiOutputEl.innerHTML = "";
     aiOutputEl.appendChild(aiEl("p", "ai-empty", "AI structuring failed: " + e.message));
+    aiOutputEl.hidden = false;
     aiStatusEl.textContent = "AI structuring failed — see above.";
   }
   aiBusy = false;
   aiBtn.disabled = !transcriptParts.join("").trim();
 }
 function maybeAutoSummarize() {
-  if (aiAutoEl.checked && transcriptParts.join("").trim()) summarizeWithAi();
+  // Always automatic: right after recording/upload finishes, send the
+  // transcript to the AI in the background and show only the final
+  // formatted notes (panel stays hidden while structuring runs).
+  if (transcriptParts.join("").trim()) summarizeWithAi();
 }
 aiBtn.addEventListener("click", summarizeWithAi);
 copyAiBtn.addEventListener("click", async () => {
@@ -629,7 +632,7 @@ fetch("/health").then((r) => r.json()).then((h) => {
     serverPillText.textContent = "Model ready";
     aiConfigured = !!h.llm;
     aiStatusEl.textContent = aiConfigured
-      ? "AI ready (" + (h.ai_model || "configured") + ") — record or upload audio, then summarize."
+      ? "AI notes appear automatically here when recording stops."
       : "No AI key configured — set LLM_API_KEY in .env for AI notes (fallback otherwise).";
   } else {
     setStatus("Server starting…", "Waiting for the model to load.");
