@@ -77,6 +77,23 @@ cd Athan
   --server-url https://YOUR-APP.up.railway.app
 ```
 
+### Long sessions (up to 1 hour)
+
+```bash
+caffeinate -is .venv/bin/python -m app.main record \
+  --duration-sec 3600 --subject Physics --server-url https://YOUR-APP.up.railway.app
+```
+
+- `--duration-sec 3600` records a full hour (`0` = until Ctrl-C).
+- `caffeinate -is` keeps the Mac awake for the hour (system and display sleep).
+- Disk: ~115 MB of WAVs per hour (16 kHz mono). Transcription ~13–15 min for
+  the hour (measured ~0.22× realtime), ~2.5 GB RAM.
+- The server handles long transcripts: chunked cleanup + structuring with
+  automatic retry/backoff on LLM rate limits (`LLM_MAX_RETRIES`). Cleanup is
+  capped at `TRANSCRIPT_CLEANUP_MAX_CHARS` (default 150000) and gracefully
+  skipped beyond it; structuring always processes the full transcript.
+- Everything is stored per 30 s chunk, so an interrupted hour is never lost.
+
 Notes:
 
 - Grant microphone permission to your terminal app first

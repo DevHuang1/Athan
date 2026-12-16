@@ -17,6 +17,7 @@ import hmac
 import html as html_mod
 import json
 import os
+import random
 import re
 import shlex
 import sqlite3
@@ -117,18 +118,35 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def http_json(url, payload=None, headers=None, timeout=120):
+def http_json(url, payload=None, headers=None, timeout=120, retries=0):
+    """JSON HTTP call. retries>0 retries on 429/5xx with backoff (for LLM
+    rate limits on long sessions); other errors fail immediately."""
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
-    req = urllib.request.Request(url, data=data, method="POST" if data else "GET")
-    req.add_header("Content-Type", "application/json")
-    for k, v in (headers or {}).items():
-        req.add_header(k, v)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", "replace")
-        raise RuntimeError(f"HTTP {e.code} from {url}: {body[:500]}") from e
+    attempt = 0
+    while True:
+        req = urllib.request.Request(url, data=data, method="POST" if data else "GET")
+        req.add_header("Content-Type", "application/json")
+        for k, v in (headers or {}).items():
+            req.add_header(k, v)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace")
+            if attempt < retries and (e.code == 429 or 500 <= e.code < 600):
+                delay = min(60.0, 2.0 ** attempt) + random.uniform(0, 1)
+                retry_after = e.headers.get("Retry-After") if e.headers else None
+                if retry_after:
+                    try:
+                        delay = min(120.0, float(retry_after))
+                    except ValueError:
+                        pass
+                print(f"HTTP {e.code} from {url}; retry {attempt + 1}/{retries} "
+                      f"in {delay:.0f}s", flush=True)
+                time.sleep(delay)
+                attempt += 1
+                continue
+            raise RuntimeError(f"HTTP {e.code} from {url}: {body[:500]}") from e
 
 
 # ---------------------------------------------------------------- structuring
@@ -160,7 +178,8 @@ def _llm_chat(system, user, api_key, base, model):
         ],
     }
     resp = http_json(f"{base}/chat/completions", payload,
-                     {"Authorization": f"Bearer {api_key}"})
+                     {"Authorization": f"Bearer {api_key}"},
+                     retries=int(os.environ.get("LLM_MAX_RETRIES") or 4))
     content = resp["choices"][0]["message"]["content"]
     start, end = content.find("{"), content.rfind("}")
     if start < 0 or end < 0:
@@ -168,7 +187,7 @@ def _llm_chat(system, user, api_key, base, model):
     return json.loads(content[start:end + 1])
 
 
-def _split_transcript(text, max_chars=7000):
+def _split_transcript(text, max_chars=12000):
     """Split on line boundaries so a 45-min transcript fits the LLM context."""
     chunks, cur = [], ""
     for line in (text or "").splitlines():
@@ -222,7 +241,7 @@ def llm_structure(session):
         _NOTES_SYSTEM,
         f"{head}The lecture was split into {len(chunks)} chunks; here are "
         f"per-chunk extracts. Merge them into one coherent set of notes, "
-        f"de-duplicating repeated points:\n{joiner[:14000]}",
+        f"de-duplicating repeated points:\n{joiner[:30000]}",
         api_key, base, model)
     return _norm_notes(data, session, f"llm:{model} (chunked x{len(chunks)})")
 
@@ -269,7 +288,8 @@ def _llm_text(system, user, api_key, base, model):
         ],
     }
     resp = http_json(f"{base}/chat/completions", payload,
-                     {"Authorization": f"Bearer {api_key}"})
+                     {"Authorization": f"Bearer {api_key}"},
+                     retries=int(os.environ.get("LLM_MAX_RETRIES") or 4))
     text = (resp["choices"][0]["message"]["content"] or "").strip()
     # Some models wrap plain output in a markdown code fence.
     lines = text.splitlines()
@@ -287,7 +307,8 @@ def clean_transcript(session):
     Returns (cleaned_text, meta). cleaned_text is None when skipped/failed;
     the original transcript is never modified or lost. Disable with
     TRANSCRIPT_CLEANUP=0. Max input length is capped to protect free-tier
-    rate limits (TRANSCRIPT_CLEANUP_MAX_CHARS, default 50000).
+    rate limits (TRANSCRIPT_CLEANUP_MAX_CHARS, default 150000 ≈ a 1-hour
+    session). LLM calls retry on 429/5xx (LLM_MAX_RETRIES, default 4).
     """
     api_key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
     if not api_key:
@@ -297,14 +318,14 @@ def clean_transcript(session):
     text = session.get("transcript_text") or ""
     if not text.strip():
         return None, {"status": "skipped", "detail": "empty transcript"}
-    max_chars = int(os.environ.get("TRANSCRIPT_CLEANUP_MAX_CHARS") or 50000)
+    max_chars = int(os.environ.get("TRANSCRIPT_CLEANUP_MAX_CHARS") or 150000)
     base = (os.environ.get("LLM_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
     model = os.environ.get("LLM_MODEL") or "gpt-4o-mini"
     head = f"Subject: {session.get('subject','')}\nTitle: {session.get('title','')}\n\n"
     if len(text) > max_chars:
         return None, {"status": "skipped",
                       "detail": f"transcript longer than {max_chars} chars — raise TRANSCRIPT_CLEANUP_MAX_CHARS to clean it"}
-    chunks = _split_transcript(text, max_chars=6000)
+    chunks = _split_transcript(text)
     cleaned = []
     for i, chunk in enumerate(chunks, 1):
         part = _llm_text(_CLEAN_SYSTEM,
@@ -315,6 +336,14 @@ def clean_transcript(session):
     result = "\n".join(cleaned).strip()
     if not result:
         return None, {"status": "error", "detail": "LLM returned empty correction"}
+    # Sanity guard: a correction must keep the timestamp markers and a
+    # plausible length. Otherwise keep the original (never store junk).
+    ts_markers = len(re.findall(r"\[\d{1,2}:\d{2}\]", text))
+    if ts_markers and not re.search(r"\[\d{1,2}:\d{2}\]", result):
+        return None, {"status": "error", "detail": "correction dropped [MM:SS] timestamps"}
+    if not 0.5 <= len(result) / max(len(text), 1) <= 1.5:
+        return None, {"status": "error",
+                      "detail": f"implausible length ({len(text)} -> {len(result)} chars)"}
     return result, {"status": "ok", "method": f"llm-clean:{model}",
                     "chunks": len(chunks), "chars_before": len(text),
                     "chars_after": len(result)}
