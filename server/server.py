@@ -14,6 +14,7 @@ No other pip dependencies.
 """
 import argparse
 import hashlib
+import http.client
 import hmac
 import html as html_mod
 import io
@@ -149,6 +150,50 @@ class PGConn:
         self.conn.close()
 
 
+# Schema/migrations run ONCE per process. db() is called many times per
+# request (settings reads, UI polling, delivery steps), and on Postgres every
+# call is a fresh connection: re-running CREATE TABLE / column checks / index
+# DDL each time cost ~6 round trips per call for zero benefit after the
+# first. Callers still get a fresh connection from every db() (safe to use
+# and close independently from any thread); only this one-time setup is
+# cached. The sqlite key includes the file inode so a replaced DB file
+# re-runs setup instead of trusting a stale "ready" flag.
+_DB_SETUP_LOCK = threading.Lock()
+_DB_READY = {}
+
+
+def _db_ready_key():
+    if using_postgres():
+        return ("pg", DATABASE_URL)
+    try:
+        return ("sqlite", str(DB_PATH), DB_PATH.stat().st_ino)
+    except OSError:
+        return ("sqlite", str(DB_PATH), None)
+
+
+def _ensure_db_schema(conn):
+    key = _db_ready_key()
+    if key in _DB_READY:
+        return
+    with _DB_SETUP_LOCK:
+        if key in _DB_READY:
+            return
+        conn.execute(SCHEMA)
+        conn.execute(SETTINGS_SCHEMA)
+        if key[0] == "pg":
+            cols = {r["column_name"] for r in conn.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_name='sessions'").fetchall()}
+        else:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
+        for col in MIGRATION_COLUMNS:
+            if col not in cols:
+                conn.execute(f"ALTER TABLE sessions ADD COLUMN {col} TEXT")
+        conn.commit()
+        conn.executescript(INDEXES)
+        conn.commit()
+        _DB_READY[key] = True
+
+
 def _pg_db():
     try:
         import psycopg
@@ -158,16 +203,11 @@ def _pg_db():
             "DATABASE_URL is set but psycopg is not installed. "
             "Install it with:  .venv/bin/pip install 'psycopg[binary]'") from e
     conn = PGConn(psycopg.connect(DATABASE_URL, row_factory=dict_row))
-    conn.execute(SCHEMA)
-    conn.execute(SETTINGS_SCHEMA)
-    cols = {r["column_name"] for r in conn.execute(
-        "SELECT column_name FROM information_schema.columns WHERE table_name='sessions'").fetchall()}
-    for col in MIGRATION_COLUMNS:
-        if col not in cols:
-            conn.execute(f"ALTER TABLE sessions ADD COLUMN {col} TEXT")
-    conn.commit()
-    conn.executescript(INDEXES)
-    conn.commit()
+    try:
+        _ensure_db_schema(conn)
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
@@ -205,16 +245,11 @@ def db():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
-    conn.execute(SCHEMA)
-    conn.execute(SETTINGS_SCHEMA)
-    # Migrations for DBs created before client_session_id/fingerprint existed.
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
-    for col in MIGRATION_COLUMNS:
-        if col not in cols:
-            conn.execute(f"ALTER TABLE sessions ADD COLUMN {col} TEXT")
-    conn.commit()
-    conn.executescript(INDEXES)
-    conn.commit()
+    try:
+        _ensure_db_schema(conn)
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
@@ -240,35 +275,112 @@ def _scrub_secrets(text):
     return re.sub(r"/bot\d+:[A-Za-z0-9_-]+", "/bot***", str(text))
 
 
+# Small keepalive pool: urllib opens a fresh TCP+TLS connection per call,
+# and one session makes a dozen LLM calls (cleanup chunks run in parallel
+# threads, structuring, Notion, Telegram). Idle connections are pooled per
+# (scheme, host, port) and reused; a pooled connection the server idled
+# closed is retried once on a fresh connection before surfacing the error.
+_HTTP_POOL = {}
+_HTTP_POOL_LOCK = threading.Lock()
+_HTTP_POOL_MAX_IDLE = 4
+
+
+def _http_pool_get(scheme, host, port):
+    with _HTTP_POOL_LOCK:
+        idle = _HTTP_POOL.get((scheme, host, port)) or []
+        if idle:
+            return idle.pop(), True
+    return None, False
+
+
+def _http_pool_put(scheme, host, port, conn):
+    with _HTTP_POOL_LOCK:
+        idle = _HTTP_POOL.setdefault((scheme, host, port), [])
+        keep = len(idle) < _HTTP_POOL_MAX_IDLE
+        if keep:
+            idle.append(conn)
+    if not keep:
+        conn.close()
+
+
 def http_json(url, payload=None, headers=None, timeout=120, retries=0):
     """JSON HTTP call. retries>0 retries on 429/5xx with backoff (for LLM
     rate limits on long sessions); other errors fail immediately."""
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    hdrs = {"Content-Type": "application/json"}
+    hdrs.update(headers or {})
     attempt = 0
+    stale_retried = False
+    redirects = 0
+    cur_url = url
     while True:
-        req = urllib.request.Request(url, data=data, method="POST" if data else "GET")
-        req.add_header("Content-Type", "application/json")
-        for k, v in (headers or {}).items():
-            req.add_header(k, v)
+        parsed = urllib.parse.urlsplit(cur_url)
+        scheme = parsed.scheme or "http"
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if scheme == "https" else 80)
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        method = "POST" if data is not None else "GET"
+        conn, reused = _http_pool_get(scheme, host, port)
+        if conn is None:
+            conn_cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
+            conn = conn_cls(host, port, timeout=timeout)
+        else:
+            conn.timeout = timeout
+            if conn.sock is not None:
+                conn.sock.settimeout(timeout)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            body = e.read().decode("utf-8", "replace")
-            if attempt < retries and (e.code == 429 or 500 <= e.code < 600):
-                delay = min(60.0, 2.0 ** attempt) + random.uniform(0, 1)
-                retry_after = e.headers.get("Retry-After") if e.headers else None
-                if retry_after:
-                    try:
-                        delay = min(120.0, float(retry_after))
-                    except ValueError:
-                        pass
-                print(f"HTTP {e.code} from {_scrub_secrets(url)}; retry {attempt + 1}/{retries} "
-                      f"in {delay:.0f}s", flush=True)
-                time.sleep(delay)
-                attempt += 1
+            conn.request(method, path, body=data, headers=hdrs)
+            resp = conn.getresponse()
+            body = resp.read()
+            status = resp.status
+        except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError):
+            conn.close()
+            if reused and not stale_retried:
+                stale_retried = True
+                continue  # server idled the pooled conn closed; retry fresh
+            raise
+        except Exception:
+            conn.close()
+            raise
+        if status in (301, 302, 303, 307, 308) and redirects < 5:
+            loc = resp.getheader("Location")
+            if loc:
+                if resp.will_close:
+                    conn.close()
+                else:
+                    _http_pool_put(scheme, host, port, conn)
+                cur_url = urllib.parse.urljoin(cur_url, loc)
+                if urllib.parse.urlsplit(cur_url).hostname != host:
+                    hdrs = {k: v for k, v in hdrs.items()
+                            if k.lower() not in ("authorization", "x-api-key")}
+                redirects += 1
+                if status in (301, 302, 303) and method == "POST":
+                    data = None
+                    hdrs = {k: v for k, v in hdrs.items() if k.lower() != "content-type"}
                 continue
-            raise RuntimeError(f"HTTP {e.code} from {_scrub_secrets(url)}: {_scrub_secrets(body[:500])}") from e
+        if resp.will_close or conn.sock is None:
+            conn.close()
+        else:
+            _http_pool_put(scheme, host, port, conn)
+        if 200 <= status < 400:
+            return json.loads(body.decode("utf-8"))
+        text = body.decode("utf-8", "replace")
+        if attempt < retries and (status == 429 or 500 <= status < 600):
+            delay = min(60.0, 2.0 ** attempt) + random.uniform(0, 1)
+            retry_after = resp.getheader("Retry-After")
+            if retry_after:
+                try:
+                    delay = min(120.0, float(retry_after))
+                except ValueError:
+                    pass
+            print(f"HTTP {status} from {_scrub_secrets(url)}; retry {attempt + 1}/{retries} "
+                  f"in {delay:.0f}s", flush=True)
+            time.sleep(delay)
+            attempt += 1
+            continue
+        raise RuntimeError(f"HTTP {status} from {_scrub_secrets(url)}: {_scrub_secrets(text[:500])}")
 
 
 # ---------------------------------------------------------------- structuring
@@ -314,6 +426,26 @@ def _llm_workers():
         return 3
 
 
+def _llm_timeout():
+    """Per-call LLM HTTP timeout (LLM_TIMEOUT, default 300s). The old fixed
+    120s could abort a slow-but-working free-tier call, discarding all the
+    parallel cleanup work already done (and then the structuring call too,
+    leaving only the extractive fallback). 300s trades a longer worst-case
+    wait for actually finishing; tune down on a paid fast model."""
+    try:
+        return max(30, min(900, int(os.environ.get("LLM_TIMEOUT") or 300)))
+    except ValueError:
+        return 300
+
+
+def _clean_chunk_chars():
+    try:
+        return max(4000, min(60000,
+                             int(os.environ.get("TRANSCRIPT_CLEANUP_CHUNK_CHARS") or 12000)))
+    except ValueError:
+        return 12000
+
+
 def _provider_pref(payload):
     # OpenRouter routing: LLM_PROVIDER_SORT=throughput picks the fastest
     # available provider for the model instead of the default (pricey-slow
@@ -334,7 +466,7 @@ def _llm_chat(system, user, api_key, base, model):
     }
     _provider_pref(payload)
     resp = http_json(f"{base}/chat/completions", payload,
-                     {"Authorization": f"Bearer {api_key}"},
+                     {"Authorization": f"Bearer {api_key}"}, timeout=_llm_timeout(),
                      retries=int(os.environ.get("LLM_MAX_RETRIES") or 4))
     content = resp["choices"][0]["message"]["content"]
     start, end = content.find("{"), content.rfind("}")
@@ -497,7 +629,40 @@ def _split_wav(wav_bytes, max_sec=30):
     return pieces
 
 
+def _asr_workers():
+    """Parallel ASR pieces for long uploads (ASR_CONCURRENCY, default 2).
+    The llama.cpp server runs 4 slots (n_slots=4 at the pinned revision,
+    kv_unified), so it serves concurrent requests natively; the old strictly
+    sequential client used one slot while pieces queued. 2 (not 4) keeps CPU
+    contention on the 4-thread pool modest. Set ASR_CONCURRENCY=1 to restore
+    the old sequential behaviour. Live 6s segments are single pieces and are
+    unaffected either way."""
+    try:
+        return max(1, min(4, int(os.environ.get("ASR_CONCURRENCY") or 2)))
+    except ValueError:
+        return 2
+
+
 def _asr_request(asr, wav_bytes):
+    """One piece, retried once on a transient failure: a 120-piece upload
+    should not lose 20 minutes of work to one dropped connection."""
+    for attempt in range(2):
+        try:
+            return _asr_request_once(asr, wav_bytes)
+        except urllib.error.HTTPError as e:
+            if attempt == 0 and (e.code == 429 or 500 <= e.code < 600):
+                time.sleep(1)
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError,
+                http.client.HTTPException):
+            if attempt == 0:
+                time.sleep(1)
+                continue
+            raise
+
+
+def _asr_request_once(asr, wav_bytes):
     body, ctype = _multipart_wav(wav_bytes)
     req = urllib.request.Request(asr + "/v1/audio/transcriptions", data=body, method="POST")
     req.add_header("Content-Type", ctype)
@@ -529,9 +694,14 @@ def transcribe_via_asr(wav_bytes):
             "(or use the local server on this Mac, which runs Raj via MLX).")
     t0 = time.time()
     pieces = _split_wav(wav_bytes)
+    workers = _asr_workers()
+    if workers > 1 and len(pieces) > 1:
+        with ThreadPoolExecutor(max_workers=min(workers, len(pieces))) as ex:
+            results = list(ex.map(lambda p: _asr_request(asr, p), pieces))
+    else:
+        results = [_asr_request(asr, piece) for piece in pieces]
     texts, language = [], None
-    for piece in pieces:
-        text, lang = _asr_request(asr, piece)
+    for text, lang in results:
         if text:
             texts.append(text)
         language = language or lang
@@ -574,7 +744,7 @@ def _llm_text(system, user, api_key, base, model):
     }
     _provider_pref(payload)
     resp = http_json(f"{base}/chat/completions", payload,
-                     {"Authorization": f"Bearer {api_key}"},
+                     {"Authorization": f"Bearer {api_key}"}, timeout=_llm_timeout(),
                      retries=int(os.environ.get("LLM_MAX_RETRIES") or 4))
     text = (resp["choices"][0]["message"]["content"] or "").strip()
     # Some models wrap plain output in a markdown code fence.
@@ -611,7 +781,7 @@ def clean_transcript(session):
     if len(text) > max_chars:
         return None, {"status": "skipped",
                       "detail": f"transcript longer than {max_chars} chars — raise TRANSCRIPT_CLEANUP_MAX_CHARS to clean it"}
-    chunks = _split_transcript(text)
+    chunks = _split_transcript(text, _clean_chunk_chars())
 
     def _clean_chunk(job):
         i, chunk = job
@@ -1566,32 +1736,45 @@ def process_session(session_id):
             errors.append(f"Agent webhook: {e}")
         return _finish_session(session_id, structured, notion, delivery, errors)
 
-    try:
-        notion = create_notion_page(session, structured)
-    except Exception as e:
-        notion = {"status": "error", "detail": str(e)}
-        errors.append(f"Notion: {e}")
-    delivery["notion"] = notion
+    # Delivery: the .md document depends on neither Notion nor the summary
+    # message, so upload it while those run instead of after them (it may
+    # land in the chat just before the summary message — same content,
+    # harmless order). The summary message still waits for the Notion page
+    # (it links to it), and the agent webhook still runs last with the
+    # Notion result in its payload.
+    delivery_t0 = time.time()
+    with ThreadPoolExecutor(max_workers=1) as dex:
+        doc_future = dex.submit(send_telegram_document, structured, session)
+        try:
+            notion = create_notion_page(session, structured)
+        except Exception as e:
+            notion = {"status": "error", "detail": str(e)}
+            errors.append(f"Notion: {e}")
+        delivery["notion"] = notion
 
-    try:
-        delivery["telegram"] = send_telegram(session, structured, notion.get("url"))
-        if delivery["telegram"].get("status") == "error":
-            errors.append("Telegram failed")
-    except Exception as e:
-        delivery["telegram"] = {"status": "error", "detail": str(e)}
-        errors.append(f"Telegram: {e}")
+        try:
+            delivery["telegram"] = send_telegram(session, structured, notion.get("url"))
+            if delivery["telegram"].get("status") == "error":
+                errors.append("Telegram failed")
+        except Exception as e:
+            delivery["telegram"] = {"status": "error", "detail": str(e)}
+            errors.append(f"Telegram: {e}")
 
-    try:
-        delivery["telegram_document"] = send_telegram_document(structured, session)
-    except Exception as e:
-        delivery["telegram_document"] = {"status": "error", "detail": str(e)}
-        errors.append(f"Telegram document: {e}")
+        try:
+            delivery["telegram_document"] = doc_future.result()
+        except Exception as e:
+            delivery["telegram_document"] = {"status": "error", "detail": str(e)}
+            errors.append(f"Telegram document: {e}")
 
     try:
         delivery["agent_webhook"] = fire_agent_webhook(session, structured, notion)
     except Exception as e:
         delivery["agent_webhook"] = {"status": "error", "detail": str(e)}
         errors.append(f"Agent webhook: {e}")
+    print(f"[{session_id[:8]}] delivery {time.time() - delivery_t0:.1f}s: "
+          f"notion={notion.get('status')} telegram={delivery['telegram'].get('status')} "
+          f"document={delivery['telegram_document'].get('status')} "
+          f"webhook={delivery['agent_webhook'].get('status')}", flush=True)
 
     return _finish_session(session_id, structured, notion, delivery, errors)
 
@@ -1639,7 +1822,20 @@ def _rate_reset(key):
         _RATE_HITS.pop(key, None)
 
 
+class _Server(ThreadingHTTPServer):
+    # Default listen backlog (5) can refuse bursts (browser + polls +
+    # healthchecks landing together); threads are already daemonized by
+    # ThreadingHTTPServer.
+    daemon_threads = True
+    request_queue_size = 128
+
+
 class Handler(BaseHTTPRequestHandler):
+    # HTTP/1.1 keepalive: every response below sets Content-Length, so
+    # connections can be reused (status polls, page, healthchecks) instead
+    # of a fresh TCP connection per request.
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, fmt, *args):
         print(f"{self.command} {self.path} - {fmt % args}", flush=True)
 
@@ -1683,11 +1879,14 @@ class Handler(BaseHTTPRequestHandler):
         return xff or (self.client_address[0] if self.client_address else "?")
 
     def _send_unauthorized(self):
+        # Rejecting before the request body is read: close the connection so
+        # keepalive can't misparse the unread body as the next request.
+        self.close_connection = True
         if _rate_record(f"authfail:{self._client_ip()}", 10, 60):
             self._json({"error": "too many failed attempts — try again in a minute"},
-                       429, {"Retry-After": "60"})
+                       429, {"Retry-After": "60", "Connection": "close"})
         else:
-            self._json({"error": "unauthorized"}, 401)
+            self._json({"error": "unauthorized"}, 401, {"Connection": "close"})
 
     def _require_auth(self):
         """True if authorized (resets the failure counter); otherwise sends
@@ -1701,8 +1900,9 @@ class Handler(BaseHTTPRequestHandler):
     def _limited(self, name, limit, window=60):
         """True (and a 429 sent) when this IP exceeds `limit` hits/window."""
         if _rate_record(f"{name}:{self._client_ip()}", limit, window):
+            self.close_connection = True  # body unread; see _send_unauthorized
             self._json({"error": "rate limit exceeded — slow down"},
-                       429, {"Retry-After": str(window)})
+                       429, {"Retry-After": str(window), "Connection": "close"})
             return True
         return False
 
@@ -1773,6 +1973,21 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(row_to_dict(row))
             finally:
                 conn.close()
+        elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "status":
+            # Lightweight poll target for the web UI: status fields only, no
+            # transcript/structured payload (the full row is ~100KB+ and was
+            # being re-sent on every 3s poll while processing).
+            conn = db()
+            try:
+                row = conn.execute(
+                    "SELECT id,status,error,telegram_sent,notion_url,title,updated_at "
+                    "FROM sessions WHERE id=?", (parts[2],)).fetchone()
+                if row is None:
+                    self._json({"error": "session not found"}, 404)
+                else:
+                    self._json(dict(row))
+            finally:
+                conn.close()
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "notes.md":
             conn = db()
             try:
@@ -1796,7 +2011,8 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_transcribe(self):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0 or length > 50 * 1024 * 1024:
-            self._json({"error": f"bad upload size: {length}"}, 400)
+            self.close_connection = True  # body unread; see _send_unauthorized
+            self._json({"error": f"bad upload size: {length}"}, 400, {"Connection": "close"})
             return
         data = self.rfile.read(length)
         if data[:4] != b"RIFF":
@@ -1810,7 +2026,8 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_structure(self):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0 or length > 5 * 1024 * 1024:
-            self._json({"error": f"bad payload size: {length}"}, 400)
+            self.close_connection = True  # body unread; see _send_unauthorized
+            self._json({"error": f"bad payload size: {length}"}, 400, {"Connection": "close"})
             return
         try:
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -1840,12 +2057,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0 or length > 1024 * 1024:
-            self._json({"error": f"bad payload size: {length}"}, 400)
+            self.close_connection = True  # body unread; see _send_unauthorized
+            self._json({"error": f"bad payload size: {length}"}, 400, {"Connection": "close"})
             return
         secret = _webhook_secret()
         given = self.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
         if not hmac.compare_digest(given, secret):
-            self._json({"error": "unauthorized"}, 401)
+            self.close_connection = True  # body unread; see _send_unauthorized
+            self._json({"error": "unauthorized"}, 401, {"Connection": "close"})
             return
         try:
             update = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -1965,7 +2184,7 @@ def main():
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))
     args = parser.parse_args()
     db().close()
-    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    server = _Server((args.host, args.port), Handler)
     print(f"Athan server on http://{args.host}:{args.port}/ "
           f"(storage: {'postgres' if using_postgres() else DATA_DIR})", flush=True)
     print(f"  LLM: {'configured' if (os.environ.get('LLM_API_KEY') or os.environ.get('OPENAI_API_KEY')) else 'fallback (set LLM_API_KEY)'} | "

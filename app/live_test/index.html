@@ -1793,12 +1793,18 @@ async function uploadAndTrack() {
     return;
   }
   aiStatusEl.textContent = "Processing on server… (AI notes + delivery)";
-  for (let i = 0; i < 400; i++) {   // ~20 min max
-    await new Promise((r) => setTimeout(r, 3000));
+  const pollStarted = Date.now();
+  let pollDelay = 3000;
+  for (let i = 0; i < 400; i++) {   // ~20 min max, backing off 3s -> 10s
+    await new Promise((r) => setTimeout(r, pollDelay));
+    pollDelay = Math.min(10000, pollDelay + 1000);
+    if (Date.now() - pollStarted > 20 * 60 * 1000) break;
     if (gen !== notesGen) { aiBusy = false; return; }
     let s;
     try {
-      const r = await fetch(server + "/api/sessions/" + encodeURIComponent(data.id),
+      // Lightweight status poll; the full session row (whole transcript) is
+      // fetched once, only when processing finishes.
+      const r = await fetch(server + "/api/sessions/" + encodeURIComponent(data.id) + "/status",
                             { headers: authGetHeaders() });
       if (r.status === 401 && ensurePassword(true)) continue;
       if (!r.ok) continue;
@@ -1806,16 +1812,23 @@ async function uploadAndTrack() {
     } catch (e) { continue; }
     if (s.status === "done") {
       if (gen !== notesGen) { aiBusy = false; return; }
-      const shown = Object.assign({}, s.structured || {});
-      if (s.cleaned_text) shown.cleaned_text = s.cleaned_text;
+      let full = null;
+      try {
+        const fr = await fetch(server + "/api/sessions/" + encodeURIComponent(data.id),
+                               { headers: authGetHeaders() });
+        if (fr.ok) full = await fr.json();
+      } catch (e) {}
+      if (!full) continue; // retry the full fetch on a later poll
+      const shown = Object.assign({}, full.structured || {});
+      if (full.cleaned_text) shown.cleaned_text = full.cleaned_text;
       lastAi = shown;
       renderAi(shown);
       copyAiBtn.disabled = false;
       downloadAiBtn.disabled = false;
       printAiBtn.disabled = false;
-      const tg = s.telegram_sent ? "Telegram ✓" : "Telegram off";
+      const tg = full.telegram_sent ? "Telegram ✓" : "Telegram off";
       aiStatusEl.textContent = "Done · " + (shown.method || "server") + " · " + tg
-        + (s.error ? " · " + s.error : "");
+        + (full.error ? " · " + full.error : "");
       aiBusy = false;
       syncControls();
       loadHistory();
