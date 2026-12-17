@@ -803,6 +803,13 @@
       <label class="field">Password
         <input type="password" id="pwGateInput" placeholder="Password set on the Athan server" autocomplete="current-password">
       </label>
+      <label class="field" style="margin-top:12px;">Your Telegram username
+        <input type="text" id="pwGateUsername" placeholder="@yourname" autocomplete="username">
+      </label>
+      <label class="field" id="pwGateGroupField" style="margin-top:12px;" hidden>Send to group
+        <select id="pwGateGroup"><option value="">Default group (set on server)</option></select>
+      </label>
+      <p class="hint" id="pwGateGroupHint" hidden>The bot must already be invited to the group. Notes will announce “Sent by” your username.</p>
       <p class="hint" id="pwGateError" role="alert"></p>
       <p class="hint">Asked once — after that, this device stays signed in.</p>
       <div class="row-btns">
@@ -1052,6 +1059,23 @@ function ensurePassword(force) {
   }
   return cur;
 }
+// Username fallback for flows that bypass the gate popup (local mode):
+// ask once at send time, remember, and use it as the announced sender.
+function ensureTelegramUsername() {
+  let saved = "";
+  try { saved = localStorage.getItem("athan.telegramUsername") || ""; } catch (e) {}
+  if (!saved && recorderInput.value.trim()) saved = recorderInput.value.trim();
+  if (!saved) {
+    const u = prompt("Your Telegram username, announced in the group when you send (e.g. @yourname). Leave blank to skip:");
+    if (u !== null && u.trim()) saved = u.trim();
+  }
+  if (saved) {
+    try { localStorage.setItem("athan.telegramUsername", saved); } catch (e) {}
+    try { localStorage.setItem("athan.recorder", saved); } catch (e) {}
+    if (!recorderInput.value.trim()) recorderInput.value = saved;
+  }
+  return saved;
+}
 function clearSavedPassword() {
   apiTokenInput.value = "";
   try { localStorage.removeItem("athan.apiToken"); } catch (e) {}
@@ -1069,31 +1093,94 @@ async function verifySavedPassword() {
 }
 
 // -------- site password gate (asked once on open, then remembered) --------
-let gateRequired = false;
+// Step 1: password. Step 2 (same popup): Telegram username + send-to group
+// (the bot must already be invited to that group). The username is stored
+// as the recording's "recorded by" so group messages announce the sender.
+let gateRequired = false, gateVerified = false;
 const pwGate = $("pwGate"), pwGateInput = $("pwGateInput"),
-      pwGateBtn = $("pwGateBtn"), pwGateError = $("pwGateError");
+      pwGateBtn = $("pwGateBtn"), pwGateError = $("pwGateError"),
+      pwGateUsername = $("pwGateUsername"), pwGateGroup = $("pwGateGroup"),
+      pwGateGroupField = $("pwGateGroupField"), pwGateGroupHint = $("pwGateGroupHint");
 function showGate(msg) {
   if (!gateRequired || !pwGate) return;
   pwGate.hidden = false;
   document.body.classList.add("modal-open");
   pwGateError.textContent = msg || "";
-  setTimeout(() => pwGateInput.focus(), 0);
+  const target = gateVerified && !pwGateUsername.value.trim() ? pwGateUsername : pwGateInput;
+  setTimeout(() => target.focus(), 0);
 }
 function hideGate() {
   if (!pwGate) return;
   pwGate.hidden = true;
   pwGateInput.value = "";
+  gateVerified = false;
+  pwGateBtn.textContent = "Unlock";
+  pwGateGroupField.hidden = true;
+  pwGateGroupHint.hidden = true;
   if (settingsModal.hidden) document.body.classList.remove("modal-open");
+}
+function addGroupOption(select, id, title) {
+  for (const o of select.options) if (String(o.value) === String(id)) return;
+  const o = document.createElement("option");
+  o.value = String(id);
+  o.textContent = title || String(id);
+  select.appendChild(o);
+}
+async function loadGateGroups() {
+  const base = serverUrl();
+  if (!base) return;
+  const seen = new Set();
+  const add = (id, title) => {
+    if (id === null || id === undefined || seen.has(String(id))) return;
+    seen.add(String(id));
+    addGroupOption(pwGateGroup, id, title);
+    addGroupOption(groupSelect, id, title);
+  };
+  try {
+    const r = await fetch(base + "/api/telegram/groups", { headers: authHeaders() });
+    if (r.ok) for (const g of (await r.json()).groups || []) add(g.id, g.title);
+  } catch (e) {}
+  try {
+    const r = await fetch(base + "/api/telegram/chats", { headers: authHeaders() });
+    if (r.ok) for (const c of (await r.json()).chats || []) {
+      if (["group", "supergroup", "channel"].includes(c.type)) add(c.id, c.title);
+    }
+  } catch (e) {}
+  try { pwGateGroup.value = localStorage.getItem("athan.groupId") || ""; } catch (e) {}
+}
+function applyGateChoices() {
+  const uname = pwGateUsername.value.trim();
+  if (uname) {
+    try { localStorage.setItem("athan.telegramUsername", uname); } catch (e) {}
+    recorderInput.value = uname;
+    try { localStorage.setItem("athan.recorder", uname); } catch (e) {}
+  }
+  const gid = pwGateGroup.value || "";
+  groupSelect.value = gid;
+  try { localStorage.setItem("athan.groupId", gid); } catch (e) {}
 }
 async function tryGateOnLoad() {
   if (!gateRequired) return;
+  try { pwGateUsername.value = localStorage.getItem("athan.telegramUsername") || ""; } catch (e) {}
   if (apiTokenInput.value.trim()) {
-    if (await verifySavedPassword()) { hideGate(); return; }
-    clearSavedPassword(); // re-shows the gate (below) with a clean field
+    if (await verifySavedPassword()) {
+      await loadGateGroups();
+      if (pwGateUsername.value.trim()) { applyGateChoices(); hideGate(); return; }
+      // Signed in already, but username/group not asked yet: ask in the popup.
+      gateVerified = true;
+      pwGateInput.value = apiTokenInput.value;
+      pwGateGroupField.hidden = false;
+      pwGateGroupHint.hidden = false;
+      pwGateBtn.textContent = "Continue";
+      showGate("Almost done — add your Telegram username so the group knows who sent the notes.");
+      return;
+    }
+    clearSavedPassword(); // re-shows the gate with a clean field
   }
   showGate();
 }
 async function submitGate() {
+  if (gateVerified) { applyGateChoices(); hideGate(); return; }
   const pw = pwGateInput.value.trim();
   if (!pw) { pwGateError.textContent = "Enter the server password to continue."; return; }
   pwGateBtn.disabled = true;
@@ -1108,12 +1195,18 @@ async function submitGate() {
     pwGateInput.select();
     return;
   }
+  gateVerified = true;
+  await loadGateGroups();
   tgRefreshHint();
-  loadGroups();
-  hideGate();
+  pwGateGroupField.hidden = false;
+  pwGateGroupHint.hidden = false;
+  pwGateBtn.textContent = "Continue";
+  pwGateError.textContent = "";
+  (pwGateUsername.value.trim() ? pwGateGroup : pwGateUsername).focus();
 }
 pwGateBtn.addEventListener("click", submitGate);
 pwGateInput.addEventListener("keydown", (e) => { if (e.key === "Enter") submitGate(); });
+pwGateUsername.addEventListener("keydown", (e) => { if (e.key === "Enter") submitGate(); });
 
 // -------- controls state --------
 function syncControls() {
@@ -1669,6 +1762,7 @@ async function uploadAndTrack() {
   try {
     aiStatusEl.textContent = "Uploading to server…";
     if (ensurePassword() === null) throw new Error("cancelled — no password entered");
+    ensureTelegramUsername();
     const payload = JSON.stringify({
       title: titleInput.value.trim() || "Class session",
       subject: subjectInput.value.trim(),

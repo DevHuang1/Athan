@@ -385,8 +385,10 @@ def notes_to_markdown(structured, session=None):
     s = structured or {}
     session = session or {}
     out = [f"# {s.get('title') or 'Class notes'}", ""]
-    meta = " · ".join(str(x) for x in (session.get("subject"),
-                                      session.get("started_at")) if x)
+    meta_parts = [x for x in (session.get("subject"), session.get("started_at")) if x]
+    if session.get("recorder"):
+        meta_parts.append(f"by {session['recorder']}")
+    meta = " · ".join(str(x) for x in meta_parts)
     if meta:
         out += [f"_{meta}_", ""]
     if s.get("summary"):
@@ -940,6 +942,9 @@ def send_telegram(session, structured, notion_url):
     meta = " · ".join(x for x in [session.get("subject"), session.get("started_at")] if x)
     if meta:
         lines.append(esc(meta))
+    recorder = (session.get("recorder") or "").strip()
+    if recorder:
+        lines.append(f"📤 Sent by {esc(recorder[:80])}")
     if structured.get("summary"):
         lines += ["", esc(structured["summary"][:1200])]
     points = structured.get("key_points") or []
