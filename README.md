@@ -228,6 +228,7 @@ Setup from scratch:
 | `DATA_DIR` | local dev only | where the SQLite fallback `athan.db` lives |
 | `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | optional | AI structuring of notes (any OpenAI-compatible API). This project's preset: OpenRouter free — `LLM_BASE_URL=https://openrouter.ai/api/v1`, `LLM_MODEL=openrouter/free` (or pin e.g. `google/gemma-4-31b-it:free`). Long transcripts are chunked + consolidated. Without a key, a basic extractive fallback is used. Note free endpoints may log prompts |
 | `TRANSCRIPT_CLEANUP=1` / `TRANSCRIPT_CLEANUP_MAX_CHARS` | optional, on by default with an LLM key | correct ASR errors with the LLM before structuring; original transcript preserved; long transcripts skip cleanup unless the cap is raised |
+| `LLM_CONCURRENCY` / `LLM_PROVIDER_SORT` | optional | chunk LLM calls run in parallel (default 3, max 6) — set `LLM_PROVIDER_SORT=throughput` on OpenRouter to route to the fastest provider instead of the slow free pool. Structuring is single-pass up to 50k chars; longer transcripts chunk + consolidate. Per-phase timings are printed to the server log |
 | `NOTION_TOKEN`, `NOTION_PARENT_PAGE_ID` | optional | create the structured notes page in Notion |
 | `NOTION_VIA_MCP=1` | optional | create the Notion page through the official Notion MCP server (`@notionhq/notion-mcp-server` over stdio) instead of REST; falls back to REST on failure |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | optional | post the summary into the classroom group |
