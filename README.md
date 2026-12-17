@@ -252,7 +252,11 @@ Setup from scratch:
    and reading `message.chat.id` (groups look like `-100…`). With the bot
    running you can also just type `/chatid` in the group.
 3. Set `TELEGRAM_CHAT_ID` to that ID (or save it from the web UI's Telegram panel).
-4. Bot commands: when the server starts with a bot token it registers its
+4. The web UI's password popup also asks for your Telegram username and
+   which group to send to (the bot must already be invited there); the
+   username is announced in the group as “📤 Sent by @you” on every notes
+   message and recorded in the .md header. Both are remembered per device.
+5. Bot commands: when the server starts with a bot token it registers its
    command menu (`/history`, `/notes`, `/latest`, `/chatid`, `/help`) and
    receives updates. When the bot is added to a group it says hello and prints
    the chat id; `/history` lists every stored set of notes (.md) with its
