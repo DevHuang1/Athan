@@ -9,6 +9,7 @@ WORKDIR /app
 COPY server/server.py .
 COPY server/vad.py .
 COPY app/live_test/index.html /app/ui/index.html
+COPY app/live_test/manifest.webmanifest app/live_test/sw.js app/live_test/icon.svg app/live_test/recorder-worklet.js /app/ui/
 ENV PYTHONUNBUFFERED=1 \
     HOST=0.0.0.0 \
     UI_PATH=/app/ui/index.html

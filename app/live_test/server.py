@@ -98,25 +98,55 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    _CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com data:; "
+            "img-src 'self' data: blob:; media-src 'self' blob:; "
+            "connect-src 'self' https: http:; worker-src 'self'; "
+            "manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'")
+
+    # Static UI files served from HERE: path -> (name, content type, cache).
+    _STATIC = {
+        "/": ("index.html", "text/html; charset=utf-8", "no-store"),
+        "/index.html": ("index.html", "text/html; charset=utf-8", "no-store"),
+        "/manifest.webmanifest": ("manifest.webmanifest",
+                                  "application/manifest+json; charset=utf-8",
+                                  "public, max-age=86400"),
+        "/sw.js": ("sw.js", "text/javascript; charset=utf-8", "no-store"),
+        "/recorder-worklet.js": ("recorder-worklet.js",
+                                 "text/javascript; charset=utf-8",
+                                 "public, max-age=3600"),
+        "/icon.svg": ("icon.svg", "image/svg+xml", "public, max-age=86400"),
+    }
+
+    def _send_static(self, path):
+        """Serve one whitelisted UI file from HERE, or a JSON 404."""
+        name, content_type, cache = self._STATIC[path]
+        try:
+            data = (HERE / name).read_bytes()
+        except OSError:
+            self._json({"error": "not found", "expected": name}, 404)
+            return
+        self.send_response(200)
+        self.send_header("Cache-Control", cache)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", self._CSP)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
-            data = (HERE / "index.html").read_bytes()
-            self.send_response(200)
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Security-Policy",
-                             "default-src 'self'; script-src 'self' 'unsafe-inline'; "
-                             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-                             "font-src 'self' https://fonts.gstatic.com data:; "
-                             "img-src 'self' data: blob:; media-src 'self' blob:; "
-                             "connect-src 'self' https: http:; frame-ancestors 'none'; base-uri 'self'")
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
+        path = self.path.split("?", 1)[0]
+        if path in self._STATIC:
+            self._send_static(path)
+        elif path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Cache-Control", "public, max-age=86400")
             self.end_headers()
-            self.wfile.write(data)
-        elif self.path == "/health":
+        elif path == "/health":
             self._json({
                 "ok": session is not None,
                 "model": str(MODEL_DIR),
