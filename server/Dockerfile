@@ -7,6 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 python3
 RUN pip3 install --no-cache-dir --break-system-packages "psycopg[binary]"
 WORKDIR /app
 COPY server/server.py .
+COPY server/vad.py .
 COPY app/live_test/index.html /app/ui/index.html
 ENV PYTHONUNBUFFERED=1 \
     HOST=0.0.0.0 \

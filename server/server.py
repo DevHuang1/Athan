@@ -37,6 +37,18 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+# Voice activity detection / speech-aware WAV chunking (pure stdlib, see
+# vad.py). Works both when this file is run directly from server/ (vad is a
+# sibling module) and when it is imported as the `server` package module
+# (e.g. app/live_test/server.py imports it after adding server/ to sys.path).
+try:
+    import vad
+except ImportError:  # imported as `server.server` with the repo root on sys.path
+    try:
+        from server import vad
+    except ImportError:  # vad.py not deployed: fall back to fixed splitting
+        vad = None
+
 
 def _load_dotenv():
     """Fill missing env vars from a local .env file (dev convenience).
@@ -643,6 +655,12 @@ def _asr_workers():
         return 2
 
 
+def _vad_enabled():
+    """ASR_VAD=0 (or false/no/off) restores the old fixed 30 s splitting."""
+    raw = (os.environ.get("ASR_VAD") or "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
 def _asr_request(asr, wav_bytes):
     """One piece, retried once on a transient failure: a 120-piece upload
     should not lose 20 minutes of work to one dropped connection."""
@@ -684,8 +702,10 @@ def transcribe_via_asr(wav_bytes):
     """Send a WAV to the ASR service (llama.cpp server running the Raj GGUF).
 
     ASR_URL is the service base URL, e.g. http://athan-asr.railway.internal:8080
-    on Railway's private network. Long audio is split into 30 s pieces first.
-    Returns {text, language, seconds, chunks}.
+    on Railway's private network. Long audio is split into 30 s pieces first:
+    by default at speech pauses with silence dropped (vad.py), or at fixed 30 s
+    boundaries when ASR_VAD=0. Returns {text, language, seconds, chunks,
+    audio_bytes, skipped_silence_sec}.
     """
     asr = (os.environ.get("ASR_URL") or "").rstrip("/")
     if not asr:
@@ -693,7 +713,26 @@ def transcribe_via_asr(wav_bytes):
             "No ASR configured. Set ASR_URL to a llama.cpp server running Raj "
             "(or use the local server on this Mac, which runs Raj via MLX).")
     t0 = time.time()
-    pieces = _split_wav(wav_bytes)
+    skipped_silence = 0.0
+    pieces = None
+    if _vad_enabled() and vad is not None:
+        try:
+            split = vad.split_wav_smart(wav_bytes, max_sec=30)
+            pieces = split["pieces"]
+            skipped_silence = split.get("skipped_silence_sec") or 0.0
+        except Exception as e:
+            # Never lose a transcription to a VAD edge case (exotic WAV,
+            # unusual params): fall back to the fixed split.
+            print(f"VAD failed ({e}); using fixed 30 s splitting", flush=True)
+            pieces = None
+    if pieces is None:
+        pieces = _split_wav(wav_bytes)
+    if not pieces:
+        # Entire upload was silence: nothing for the ASR model to hear.
+        return {"text": "", "language": None,
+                "seconds": round(time.time() - t0, 2),
+                "chunks": 0, "audio_bytes": len(wav_bytes),
+                "skipped_silence_sec": round(skipped_silence, 2)}
     workers = _asr_workers()
     if workers > 1 and len(pieces) > 1:
         with ThreadPoolExecutor(max_workers=min(workers, len(pieces))) as ex:
@@ -709,7 +748,8 @@ def transcribe_via_asr(wav_bytes):
             "language": language,
             "seconds": round(time.time() - t0, 2),
             "chunks": len(pieces),
-            "audio_bytes": len(wav_bytes)}
+            "audio_bytes": len(wav_bytes),
+            "skipped_silence_sec": round(skipped_silence, 2)}
 
 
 # -------------------------------------------------------- transcript cleanup
