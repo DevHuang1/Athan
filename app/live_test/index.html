@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Athan အသံ — Lecture recorder &amp; study notes</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#6143d6">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Nunito:ital,wght@0,400..900;1,400..700&family=Noto+Sans+Myanmar:wght@400..700&display=swap" rel="stylesheet">
@@ -46,6 +49,10 @@
     --shadow: #2b2642;
     --backdrop: rgba(28, 24, 56, 0.45);
     --hover: rgba(43, 38, 66, 0.08);
+    --save-ok-bg: #ddf3e3; --save-ok-ink: #1e6b43; --save-ok-line: #7db99a;
+    --save-sync-bg: #ebe4ff; --save-sync-ink: #4f33bd; --save-sync-line: #b7a5ef;
+    --save-wait-bg: #fdf0c8; --save-wait-ink: #74560f; --save-wait-line: #d9b955;
+    --save-off-bg: #fbe3e7; --save-off-ink: #8a3d52; --save-off-line: #d7a0b0;
   }
   [data-theme="dark"] {
     --bg: #131226;
@@ -85,6 +92,10 @@
     --shadow: #070614;
     --backdrop: rgba(0, 0, 0, 0.62);
     --hover: rgba(255, 255, 255, 0.1);
+    --save-ok-bg: #17382a; --save-ok-ink: #8fe0b0; --save-ok-line: #2f6d4c;
+    --save-sync-bg: #2f2a56; --save-sync-ink: #c9baff; --save-sync-line: #4d4380;
+    --save-wait-bg: #3a2f12; --save-wait-ink: #f2d98a; --save-wait-line: #6e5b22;
+    --save-off-bg: #3b2431; --save-off-ink: #f0b3c2; --save-off-line: #6d4256;
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
@@ -454,6 +465,41 @@
   #pwGate { z-index: 200; }
   #pwGateError { color: var(--err-ink); min-height: 1.2em; }
 
+  /* ---------- local save / sync / resume ---------- */
+  .hint-tools { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .save-pill {
+    display: inline-flex; align-items: center; gap: 8px; padding: 5px 13px;
+    border-radius: 999px; border: 1.5px solid var(--border);
+    font-size: 13px; font-weight: 800; line-height: 1.35; max-width: 100%;
+    background: var(--field-bg); color: var(--muted);
+    box-shadow: 2px 2px 0 var(--shadow);
+  }
+  .save-pill svg { width: 16px; height: 16px; flex: none; }
+  .save-pill .save-ico { display: none; }
+  .save-pill.ok { background: var(--save-ok-bg); color: var(--save-ok-ink); border-color: var(--save-ok-line); }
+  .save-pill.ok .save-ico-ok { display: inline; }
+  .save-pill.sync { background: var(--save-sync-bg); color: var(--save-sync-ink); border-color: var(--save-sync-line); }
+  .save-pill.sync .save-ico-sync { display: inline; }
+  .save-pill.wait { background: var(--save-wait-bg); color: var(--save-wait-ink); border-color: var(--save-wait-line); }
+  .save-pill.wait .save-ico-wait { display: inline; }
+  .save-pill.off { background: var(--save-off-bg); color: var(--save-off-ink); border-color: var(--save-off-line); }
+  .save-pill.off .save-ico-off { display: inline; }
+  .save-pill[hidden] { display: none; }
+
+  .resume-card {
+    display: flex; align-items: center; gap: 16px; margin: 0 0 18px;
+    padding: 14px 20px; border: 2px solid var(--border); border-radius: 18px;
+    background: var(--head-yellow); color: var(--head-ink);
+    box-shadow: 4px 4px 0 var(--shadow); flex-wrap: wrap;
+  }
+  .resume-card .resume-art { flex: none; width: 46px; height: 46px; display: flex; }
+  .resume-card .resume-art svg { width: 100%; height: 100%; }
+  .resume-main { flex: 1 1 260px; min-width: 0; }
+  .resume-main h2 { margin: 0; font-size: 16.5px; font-weight: 900; letter-spacing: -0.01em; color: var(--head-ink); }
+  .resume-main p { margin: 3px 0 0; font-size: 13.5px; font-weight: 700; opacity: 0.82; overflow-wrap: anywhere; color: var(--head-ink); }
+  .resume-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .resume-actions .btn { min-height: 40px; padding: 9px 16px; font-size: 14px; border-radius: 12px; box-shadow: 2px 2px 0 var(--shadow); }
+
   /* ---------- responsive ---------- */
   @media (max-width: 960px) {
     .hero { padding: 26px 26px 30px; }
@@ -485,6 +531,9 @@
     .hero-actions .btn { flex: 1 1 auto; }
     .session-head { gap: 10px; }
     .session-date { width: 100%; justify-content: flex-start; }
+    .resume-card { padding: 12px 14px; gap: 10px; }
+    .resume-actions { width: 100%; }
+    .resume-actions .btn { flex: 1 1 auto; }
   }
   @media (max-width: 420px) {
     .brand-my { display: none; }
@@ -557,6 +606,25 @@
   </div>
 
   <div id="error" role="alert" hidden></div>
+
+  <section class="resume-card" id="resumeCard" hidden aria-labelledby="resumeTitle">
+    <div class="resume-art" aria-hidden="true">
+      <svg viewBox="0 0 64 64">
+        <rect x="10" y="7" width="44" height="51" rx="8" fill="#fff9e8" stroke="#2b2642" stroke-width="3"/>
+        <path d="M18 19h28M18 28h22M18 37h25M18 46h16" fill="none" stroke="#2b2642" stroke-width="2.6" stroke-linecap="round"/>
+        <path d="M38 7v14l6-4 6 4V7" fill="#f39ab1" stroke="#2b2642" stroke-width="2.6" stroke-linejoin="round"/>
+        <path d="M6 14v-4h4M58 50v4h-4" fill="none" stroke="#2b2642" stroke-width="2.6" stroke-linecap="round"/>
+      </svg>
+    </div>
+    <div class="resume-main">
+      <h2 id="resumeTitle">Unfinished lecture</h2>
+      <p id="resumeMeta"></p>
+    </div>
+    <div class="resume-actions">
+      <button class="btn btn-primary" id="resumeBtn" type="button">Resume</button>
+      <button class="btn btn-light" id="discardBtn" type="button">Discard</button>
+    </div>
+  </section>
 
   <section class="hero" id="heroCard" aria-label="Recording controls">
     <div class="hero-main">
@@ -637,7 +705,16 @@
   </section>
   <div class="hint-row">
     <p class="hero-hint" id="heroHint">The server transcribes your audio. Notes are generated from the transcript.</p>
-    <button class="jump-link" id="jumpNotes" type="button" hidden>View notes ↓</button>
+    <div class="hint-tools">
+      <span class="save-pill" id="saveStatus" role="status" aria-live="polite" hidden>
+        <svg class="save-ico save-ico-ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 18.5a4 4 0 0 1-.6-8 5.5 5.5 0 0 1 10.6-1.4 4.5 4.5 0 0 1 .5 9Z"/><path d="m9.5 14 2 2 3.5-4"/></svg>
+        <svg class="save-ico save-ico-sync" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 3.5V8h-4.5"/></svg>
+        <svg class="save-ico save-ico-wait" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 18.5a4 4 0 0 1-.6-8 5.5 5.5 0 0 1 10.6-1.4 4.5 4.5 0 0 1 .5 9Z"/><path d="M12 12v3.5"/></svg>
+        <svg class="save-ico save-ico-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 18.5a4 4 0 0 1-.6-8 5.5 5.5 0 0 1 10.6-1.4 4.5 4.5 0 0 1 .5 9Z"/><path d="m4 4 16 16"/></svg>
+        <span id="saveStatusText"></span>
+      </span>
+      <button class="jump-link" id="jumpNotes" type="button" hidden>View notes ↓</button>
+    </div>
   </div>
 
   <div class="panels">
@@ -863,6 +940,9 @@ const settingsModal = $("settingsModal"), closeSettingsBtn = $("closeSettingsBtn
 const doneSettingsBtn = $("doneSettingsBtn"), aboutNote = $("aboutNote"), toast = $("toast");
 const tgStatus = $("tgStatus"), tgFindBtn = $("tgFindBtn"), tgTestBtn = $("tgTestBtn");
 const tgChats = $("tgChats"), tgHint = $("tgHint"), serverHelp = $("serverHelp");
+const resumeCard = $("resumeCard"), resumeBtn = $("resumeBtn"), discardBtn = $("discardBtn");
+const resumeTitle = $("resumeTitle"), resumeMeta = $("resumeMeta");
+const saveStatusEl = $("saveStatus"), saveStatusText = $("saveStatusText");
 
 const AI_EMPTY_DEFAULT = aiEmptyText ? aiEmptyText.textContent : "";
 const AI_STATUS_DEFAULT = "Notes appear automatically after transcription.";
@@ -875,11 +955,22 @@ let aiAbort = null, notesGen = 0;
 let stream = null, audioCtx = null, processor = null, sourceNode = null, gainNode = null, analyser = null;
 let recording = false, chunks = [], segmentTimer = null, segIndex = 0, queue = Promise.resolve();
 let transcriptParts = [];
-let recStartedAt = 0, recStartedIso = "", segStartedAt = 0, tickTimer = null, rafId = null;
+let recStartedAt = 0, recStartedIso = "", recBaseMs = 0, segStartedAt = 0, tickTimer = null, rafId = null;
 let wakeLock = null;
 let starting = false, processing = false;
 let hostedOnAthan = false; // true when this page itself is served by the Athan server
 let lastFocused = null;
+
+const REC_SAMPLE_RATE = 16000; // what the ASR server expects (and what encodeWav writes)
+let activeSession = null;      // local recording session persisted in IndexedDB
+let chunkSeq = 0;              // last chunk sequence number of that session
+let persistChain = Promise.resolve(); // serializes IndexedDB writes
+let workerActive = false;      // the chunk upload/transcription worker is running
+let uploadInFlight = new Set();
+const discardedSessions = new Set(); // sessions deleted while a retry was in flight
+let retryTimer = null;
+let resumeSession = null;      // session shown in the resume banner
+let hasUnsavedWork = false;    // pending chunks or uploads (beforeunload guard)
 
 // ------------------------------------------------------------ state / helpers
 let healthChecked = false;
@@ -1019,6 +1110,8 @@ function applyTheme(theme, persist) {
   const label = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
   themeToggle.setAttribute("aria-label", label);
   themeToggle.title = label;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", theme === "dark" ? "#131226" : "#6143d6");
   if (persist) { try { localStorage.setItem("athan.theme", theme); } catch (e) {} }
 }
 
@@ -1257,15 +1350,24 @@ function initWaveform() {
 // -------- wake lock --------
 async function acquireWakeLock() {
   // Keep the screen (and the hour-long recording) awake; best effort.
-  try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); }
-  catch (e) {}
+  try {
+    if (!("wakeLock" in navigator)) return;
+    if (wakeLock && !wakeLock.released) return;
+    wakeLock = await navigator.wakeLock.request("screen");
+    // The browser releases the lock when the tab is hidden; forget it so
+    // returning to the tab can request a fresh one.
+    wakeLock.addEventListener("release", () => { wakeLock = null; });
+  } catch (e) {}
 }
 function releaseWakeLock() {
   try { if (wakeLock) wakeLock.release(); } catch (e) {}
   wakeLock = null;
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && recording && !wakeLock) acquireWakeLock();
+  if (document.visibilityState !== "visible") return;
+  if (recording && !wakeLock) acquireWakeLock();
+  // Coming back to the tab is also a good moment to retry queued work.
+  if (recDbSupported()) { processChunkQueue(); retryPendingWork(); }
 });
 
 // -------- transcript --------
@@ -1290,6 +1392,8 @@ function clearTranscript() {
   segIndex = 0;
   recStartedAt = 0;
   recStartedIso = "";
+  recBaseMs = 0;
+  activeSession = null;
   elapsedEl.textContent = "00:00";
   waveformEl.setAttribute("aria-valuenow", "0");
   setIdleWaveform();
@@ -1378,24 +1482,26 @@ function finalizeSegment() {
   for (const c of chunks) { samples.set(c, off); off += c.length; }
   chunks = [];
   segStartedAt = Date.now();
-  const dur = samples.length / 16000;
+  const dur = samples.length / REC_SAMPLE_RATE;
   if (dur < 0.4) return; // ignore near-empty fragments
   segIndex += 1;
   updateCounts();
   const label = "Segment " + segIndex + " · " + dur.toFixed(1) + "s";
-  const blob = encodeWav(samples, 16000);
-  queue = queue.then(() => transcribeBlob(blob, label)).catch(() => {}); // keep requests sequential/in-order
+  const blob = encodeWav(samples, REC_SAMPLE_RATE);
+  enqueueChunk(blob, label, dur, ++chunkSeq);
+  persistActiveSession();
 }
 
 function tickMeters() {
   if (!recording) return;
   const now = Date.now();
-  elapsedEl.textContent = fmtClock(now - recStartedAt);
+  elapsedEl.textContent = fmtClock(recBaseMs + (now - recStartedAt));
   const every = parseInt(segmentSecSel.value, 10);
   if (every > 0) {
     const frac = Math.min(1, (now - segStartedAt) / (every * 1000));
     segFill.style.width = (frac * 100).toFixed(1) + "%";
   }
+  persistActiveSession();
   tickTimer = setTimeout(tickMeters, 200);
 }
 
@@ -1417,6 +1523,584 @@ function levelLoop() {
   rafId = requestAnimationFrame(levelLoop);
 }
 
+// ------------------------------------------------- local save (IndexedDB)
+// Every finalized audio chunk is written to IndexedDB BEFORE it is sent for
+// transcription, so a crash, refresh, phone lock or network drop can never
+// lose recorded audio. Without IndexedDB (private mode, very old browsers)
+// the recorder keeps working exactly as before, in memory only.
+const REC_DB_NAME = "athan-recorder";
+const REC_DB_VERSION = 1;
+const REC_KEEP_DONE_MS = 24 * 60 * 60 * 1000;
+let recDbPromise = null;
+
+function recDbSupported() {
+  try { return typeof indexedDB !== "undefined" && !!indexedDB; } catch (e) { return false; }
+}
+function openRecDb() {
+  if (!recDbSupported()) return Promise.resolve(null);
+  if (recDbPromise) return recDbPromise;
+  recDbPromise = new Promise((resolve) => {
+    let req;
+    try { req = indexedDB.open(REC_DB_NAME, REC_DB_VERSION); }
+    catch (e) { resolve(null); return; }
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains("sessions")) {
+        db.createObjectStore("sessions", { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains("chunks")) {
+        const st = db.createObjectStore("chunks", { keyPath: "id" });
+        st.createIndex("bySession", "sessionId");
+        st.createIndex("byStatus", "status");
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => resolve(null);
+    req.onblocked = () => resolve(null);
+  });
+  return recDbPromise;
+}
+function recTx(storeName, mode, fn) {
+  return openRecDb().then((db) => {
+    if (!db) return null;
+    return new Promise((resolve) => {
+      let req = null;
+      try {
+        const tx = db.transaction(storeName, mode);
+        req = fn(tx.objectStore(storeName));
+        tx.oncomplete = () => resolve(req ? req.result : null);
+        tx.onerror = () => resolve(null);
+        tx.onabort = () => resolve(null);
+      } catch (e) { resolve(null); }
+    });
+  });
+}
+const recStore = {
+  putSession: (s) => recTx("sessions", "readwrite", (st) => st.put(s)),
+  getSession: (id) => recTx("sessions", "readonly", (st) => st.get(id)),
+  allSessions: () => recTx("sessions", "readonly", (st) => st.getAll()),
+  deleteSession: (id) => recTx("sessions", "readwrite", (st) => st.delete(id)),
+  putChunk: (c) => recTx("chunks", "readwrite", (st) => st.put(c)),
+  allChunks: () => recTx("chunks", "readonly", (st) => st.getAll()),
+  countChunks: (status) => recTx("chunks", "readonly", (st) => st.index("byStatus").count(status)),
+  sessionChunks: (sid) => recTx("chunks", "readonly", (st) => st.index("bySession").getAll(sid)),
+};
+function deleteChunksForSession(sessionId) {
+  return openRecDb().then((db) => {
+    if (!db) return null;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction("chunks", "readwrite");
+        const st = tx.objectStore("chunks");
+        const req = st.index("bySession").openKeyCursor(sessionId);
+        req.onsuccess = () => {
+          const cur = req.result;
+          if (!cur) return;
+          st.delete(cur.primaryKey);
+          cur.continue();
+        };
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(null);
+        tx.onabort = () => resolve(null);
+      } catch (e) { resolve(null); }
+    });
+  });
+}
+// Oldest pending chunk that is due for a transcription attempt.
+function nextDueChunk() {
+  return openRecDb().then((db) => {
+    if (!db) return null;
+    return new Promise((resolve) => {
+      const now = Date.now();
+      let done = false;
+      const finish = (v) => { if (!done) { done = true; resolve(v); } };
+      try {
+        const tx = db.transaction("chunks", "readonly");
+        const req = tx.objectStore("chunks").index("byStatus").openCursor("pending");
+        // Chunk ids sort as sessionId:sequence, so one session's chunks are
+        // contiguous. If an earlier chunk is backing off, skip the rest of
+        // that session to keep the transcript in order.
+        let blockedSession = null;
+        req.onsuccess = () => {
+          const cur = req.result;
+          if (!cur) { finish(null); return; }
+          const c = cur.value;
+          if (blockedSession !== null && c.sessionId === blockedSession) { cur.continue(); return; }
+          if ((c.nextAttemptAt || 0) <= now) { finish(c); return; }
+          blockedSession = c.sessionId;
+          cur.continue();
+        };
+        req.onerror = () => finish(null);
+        tx.oncomplete = () => finish(null);
+        tx.onabort = () => finish(null);
+      } catch (e) { finish(null); }
+    });
+  });
+}
+
+function makeLocalId() { return "rec-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8); }
+function makeClientSessionId() { return "ui-" + new Date().toISOString().replace(/[:.]/g, "-") + "-" + Math.random().toString(36).slice(2, 7); }
+function recordedMs() { return recording ? recBaseMs + (Date.now() - recStartedAt) : recBaseMs; }
+
+function ensureActiveSession() {
+  if (activeSession) return activeSession;
+  const now = Date.now();
+  activeSession = {
+    id: makeLocalId(),
+    clientSessionId: makeClientSessionId(),
+    title: titleInput.value.trim(),
+    subject: subjectInput.value.trim(),
+    recorder: recorderInput.value.trim(),
+    chatId: groupSelect.value || "",
+    serverUrl: serverUrl(),
+    startedAt: now,
+    startedIso: new Date(now).toISOString().slice(0, 19),
+    elapsedMs: 0,
+    status: "recording",
+    uploadState: "none",
+    serverSessionId: null,
+    uploadPayload: null,
+    lastError: "",
+    createdAt: now,
+    updatedAt: now,
+  };
+  recStartedIso = activeSession.startedIso;
+  return activeSession;
+}
+
+// Persist elapsed time + settings at most every 5 s while recording.
+let lastSessionPersistAt = 0;
+function persistActiveSession(force) {
+  const s = activeSession;
+  if (!s || !recDbSupported()) return;
+  s.elapsedMs = recordedMs();
+  s.title = titleInput.value.trim();
+  s.subject = subjectInput.value.trim();
+  s.recorder = recorderInput.value.trim();
+  s.chatId = groupSelect.value || "";
+  const now = Date.now();
+  if (!force && now - lastSessionPersistAt < 5000) return;
+  lastSessionPersistAt = now;
+  s.updatedAt = now;
+  const snap = Object.assign({}, s);
+  persistChain = persistChain.then(() => recStore.putSession(snap)).catch(() => {});
+}
+
+function chunkBackoffMs(attempts) {
+  const n = Math.max(1, attempts || 1);
+  return Math.min(120000, 5000 * Math.pow(2, Math.min(n - 1, 5))) + Math.floor(Math.random() * 1500);
+}
+
+// Save then transcribe one finalized WAV segment.
+function enqueueChunk(blob, label, durSec, seq) {
+  const sess = activeSession;
+  if (!sess || !recDbSupported()) {
+    queue = queue.then(() => transcribeBlob(blob, label)).catch(() => {});
+    return;
+  }
+  const chunk = {
+    id: sess.id + ":" + String(seq).padStart(6, "0"),
+    sessionId: sess.id,
+    seq,
+    label,
+    createdAt: Date.now(),
+    durationSec: durSec,
+    wav: blob,
+    status: "pending",
+    text: "",
+    language: "",
+    attempts: 0,
+    lastError: "",
+    nextAttemptAt: 0,
+  };
+  persistChain = persistChain
+    .then(() => recStore.putChunk(chunk))
+    .then((key) => {
+      if (key === null) { // persistence failed: still transcribe in memory
+        queue = queue.then(() => transcribeBlob(blob, label)).catch(() => {});
+        return;
+      }
+      scheduleSaveStatus();
+      processChunkQueue();
+    })
+    .catch(() => {});
+}
+
+function chunkPendingEl(chunk) {
+  let p = transcriptEl.querySelector('.seg[data-chunk="' + chunk.id + '"]');
+  if (p) {
+    p.classList.remove("failed");
+    p.classList.add("pending");
+    const body = p.querySelector(".body");
+    if (body) body.textContent = "Transcribing…";
+    return p;
+  }
+  const empty = transcriptEl.querySelector(".empty-state");
+  if (empty) empty.remove();
+  p = document.createElement("p");
+  p.className = "seg pending";
+  p.dataset.chunk = chunk.id;
+  p.innerHTML = '<span class="meta"></span><span class="body"></span>';
+  p.querySelector(".meta").textContent = chunk.label || ("Segment " + chunk.seq);
+  p.querySelector(".body").textContent = "Transcribing…";
+  transcriptEl.appendChild(p);
+  maybeScroll();
+  return p;
+}
+
+async function transcribeStoredChunk(chunk) {
+  chunk.status = "transcribing";
+  await recStore.putChunk(chunk);
+  // Only the lecture currently open in the UI gets live transcript updates;
+  // background retries of older sessions stay silent.
+  const isActive = !!(activeSession && chunk.sessionId === activeSession.id);
+  let p = null;
+  const t0 = performance.now();
+  try {
+    if (isActive) p = chunkPendingEl(chunk);
+    const th = { "Content-Type": "audio/wav" };
+    const tok = apiTokenInput.value.trim();
+    if (tok) th.Authorization = "Bearer " + tok;
+    const res = await fetch("/transcribe", { method: "POST", headers: th, body: chunk.wav });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      clearSavedPassword();
+      throw new Error("wrong server password — it will be asked again when you send");
+    }
+    if (!res.ok) throw new Error(data.error || ("server error " + res.status));
+    const secs = ((performance.now() - t0) / 1000).toFixed(1);
+    chunk.status = "transcribed";
+    chunk.text = data.text || "";
+    chunk.language = data.language || "";
+    chunk.transcribedAt = Date.now();
+    chunk.lastError = "";
+    if (discardedSessions.has(chunk.sessionId)) return true;
+    await recStore.putChunk(chunk);
+    if (isActive) {
+      if (p) {
+        p.classList.remove("pending", "failed");
+        const lang = chunk.language && chunk.language !== "None" ? " · " + chunk.language : "";
+        p.querySelector(".meta").textContent = (chunk.label || ("Segment " + chunk.seq)) + " · " + secs + "s" + lang;
+        p.querySelector(".body").textContent = chunk.text || "(no speech heard)";
+      }
+      transcriptParts.push(chunk.text || "");
+      updateCounts();
+      maybeScroll();
+    }
+    scheduleSaveStatus();
+    return true;
+  } catch (e) {
+    chunk.status = "pending";
+    chunk.attempts = (chunk.attempts || 0) + 1;
+    chunk.lastError = e.message || String(e);
+    chunk.nextAttemptAt = Date.now() + chunkBackoffMs(chunk.attempts);
+    if (discardedSessions.has(chunk.sessionId)) return true;
+    await recStore.putChunk(chunk);
+    if (isActive && p) {
+      p.classList.remove("pending");
+      p.classList.add("failed");
+      p.querySelector(".body").textContent = "Saved on device — will retry: " + chunk.lastError;
+    }
+    if (/wrong server password|too many failed attempts/.test(chunk.lastError)) clearSavedPassword();
+    scheduleSaveStatus();
+    return false;
+  }
+}
+
+// Sequential, in-order worker: one /transcribe request at a time.
+async function processChunkQueue() {
+  if (workerActive) return;
+  if (!recDbSupported() || !navigator.onLine) { scheduleSaveStatus(); return; }
+  workerActive = true;
+  scheduleSaveStatus();
+  try {
+    for (;;) {
+      if (!navigator.onLine) break;
+      const chunk = await nextDueChunk();
+      if (!chunk) break;
+      const keepGoing = await transcribeStoredChunk(chunk);
+      if (!keepGoing) break; // back off; the retry timer will pick it up
+    }
+  } finally {
+    workerActive = false;
+    scheduleSaveStatus();
+  }
+}
+
+// -------- save / sync status pill --------
+let saveSeen = false, lastPill = "", saveHideTimer = null, saveStatusTimer = null;
+function scheduleSaveStatus() {
+  clearTimeout(saveStatusTimer);
+  saveStatusTimer = setTimeout(updateSaveStatus, 150);
+}
+function setSavePill(state, text) {
+  if (!saveStatusEl || !saveStatusText) return;
+  const key = state + "|" + text;
+  if (!saveStatusEl.hidden && lastPill === key) return;
+  lastPill = key;
+  saveStatusEl.classList.remove("ok", "sync", "wait", "off");
+  saveStatusEl.classList.add(state);
+  saveStatusText.textContent = text;
+  saveStatusEl.hidden = false;
+  saveSeen = true;
+  clearTimeout(saveHideTimer);
+  if (state === "ok") {
+    saveHideTimer = setTimeout(() => {
+      saveStatusEl.hidden = true;
+      saveSeen = false;
+      lastPill = "";
+    }, 5000);
+  }
+}
+async function updateSaveStatus() {
+  if (!recDbSupported()) return;
+  const [pending, transcribing, sessions] = await Promise.all([
+    recStore.countChunks("pending"),
+    recStore.countChunks("transcribing"),
+    recStore.allSessions(),
+  ]);
+  if (pending === null && transcribing === null && sessions === null) return;
+  const n = (pending || 0) + (transcribing || 0);
+  const list = sessions || [];
+  const uploadWaiting = list.filter((s) => s.uploadState === "pending" || s.uploadState === "sending").length;
+  hasUnsavedWork = n > 0 || uploadWaiting > 0;
+  if (!n && !uploadWaiting) {
+    if (saveSeen) setSavePill("ok", "All saved");
+    return;
+  }
+  if (!navigator.onLine) {
+    setSavePill("off", uploadWaiting && !n
+      ? "Offline — lecture waiting to send"
+      : "Offline — " + n + " chunk" + (n === 1 ? "" : "s") + " waiting");
+    return;
+  }
+  if (workerActive || uploadInFlight.size || list.some((s) => s.uploadState === "sending")) {
+    setSavePill("sync", uploadWaiting && !n ? "Sending lecture…" : "Syncing… " + n + " left");
+    return;
+  }
+  setSavePill("wait", "Saved on this device" + (n ? " · " + n + " waiting" : ""));
+}
+
+// -------- resume banner for an unfinished lecture --------
+async function showResumeCard(s) {
+  if (!resumeCard || !s) return;
+  resumeSession = s;
+  if (resumeTitle) resumeTitle.textContent = s.title || "Unfinished lecture";
+  let pending = 0;
+  try {
+    const list = (await recStore.sessionChunks(s.id)) || [];
+    pending = list.filter((c) => c.status !== "transcribed").length;
+  } catch (e) {}
+  const when = s.startedAt
+    ? new Date(s.startedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+    : "";
+  const bits = [s.subject, when];
+  if (pending) bits.push(pending + " chunk" + (pending === 1 ? "" : "s") + " waiting");
+  else if (s.uploadState === "pending") bits.push("ready to send");
+  else if (s.status === "recording") bits.push("was recording");
+  else bits.push("ready to finish");
+  if (resumeMeta) resumeMeta.textContent = bits.filter(Boolean).join(" · ");
+  resumeCard.hidden = false;
+}
+function hideResumeCard() {
+  if (resumeCard) resumeCard.hidden = true;
+  resumeSession = null;
+}
+async function checkUnfinishedSession() {
+  if (!recDbSupported()) return;
+  const sessions = (await recStore.allSessions()) || [];
+  const openList = sessions
+    .filter((s) => s.status !== "done")
+    .sort((a, b) => (b.updatedAt || b.startedAt || 0) - (a.updatedAt || a.startedAt || 0));
+  if (!openList.length) { hideResumeCard(); return; }
+  await showResumeCard(openList[0]);
+}
+
+async function restoreSession(s) {
+  activeSession = s;
+  if (s.title) titleInput.value = s.title;
+  if (s.subject) subjectInput.value = s.subject;
+  if (s.recorder) recorderInput.value = s.recorder;
+  if (s.chatId) groupSelect.value = s.chatId;
+  refreshSession();
+  recBaseMs = s.elapsedMs || 0;
+  recStartedIso = s.startedIso || "";
+  recStartedAt = Date.now();
+  segIndex = 0;
+  chunkSeq = 0;
+  transcriptParts = [];
+  const storedChunks = ((await recStore.sessionChunks(s.id)) || []).sort((a, b) => (a.seq || 0) - (b.seq || 0));
+  const tpl = $("emptyTranscript");
+  transcriptEl.replaceChildren(tpl.content.cloneNode(true));
+  const empty = transcriptEl.querySelector(".empty-state");
+  if (empty) empty.remove();
+  for (const c of storedChunks) {
+    segIndex = Math.max(segIndex, c.seq || 0);
+    chunkSeq = Math.max(chunkSeq, c.seq || 0);
+    if (c.status === "transcribed") {
+      const p = document.createElement("p");
+      p.className = "seg";
+      p.innerHTML = '<span class="meta"></span><span class="body"></span>';
+      p.querySelector(".meta").textContent = c.label || ("Segment " + c.seq);
+      p.querySelector(".body").textContent = c.text || "(no speech heard)";
+      transcriptEl.appendChild(p);
+      transcriptParts.push(c.text || "");
+    }
+  }
+  elapsedEl.textContent = fmtClock(recBaseMs);
+  updateCounts();
+  scheduleSaveStatus();
+  processChunkQueue();
+}
+
+// -------- final upload queue (server sessions) --------
+async function retrySessionUpload(s) {
+  if (!s || !s.uploadPayload) return;
+  if (uploadInFlight.has(s.id)) return;
+  const token = apiTokenInput.value.trim();
+  const base = s.serverUrl || "";
+  if (!base && !hostedOnAthan) return;
+  if (!token && !hostedOnAthan) return; // password needed: the banner asks
+  uploadInFlight.add(s.id);
+  try {
+    s.uploadState = "sending";
+    await recStore.putSession(Object.assign({}, s));
+    scheduleSaveStatus();
+    const headers = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = "Bearer " + token;
+    const res = await fetch(base + "/api/sessions", { method: "POST", headers, body: s.uploadPayload });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) throw new Error("password needed");
+    if (!res.ok) throw new Error(data.error || ("server error " + res.status));
+    s.uploadState = "sent";
+    s.serverSessionId = data.id || null;
+    s.status = "done";
+    s.updatedAt = Date.now();
+    await recStore.putSession(Object.assign({}, s));
+    await deleteChunksForSession(s.id);
+    scheduleSaveStatus();
+    notice("Lecture sent to the server ✅");
+    loadHistory();
+  } catch (e) {
+    s.uploadState = "pending";
+    s.lastError = e.message || String(e);
+    s.nextUploadAt = Date.now() + 120000;
+    await recStore.putSession(Object.assign({}, s));
+    scheduleSaveStatus();
+  } finally {
+    uploadInFlight.delete(s.id);
+  }
+}
+async function retryPendingWork(force) {
+  if (!recDbSupported()) return;
+  if (!navigator.onLine) { scheduleSaveStatus(); return; }
+  processChunkQueue();
+  const sessions = (await recStore.allSessions()) || [];
+  for (const s of sessions) {
+    if (s.status === "done" || s.status === "recording") continue;
+    // The session open in the page is driven by its own upload flow.
+    if (activeSession && s.id === activeSession.id) continue;
+    if (s.uploadState !== "pending" || !s.uploadPayload) continue;
+    if (!force && (s.nextUploadAt || 0) > Date.now()) continue;
+    await retrySessionUpload(s);
+  }
+}
+function startRetryTimer() {
+  if (retryTimer) clearInterval(retryTimer);
+  retryTimer = setInterval(() => {
+    if (!navigator.onLine) { scheduleSaveStatus(); return; }
+    processChunkQueue();
+    retryPendingWork();
+  }, 20000);
+}
+
+async function completeSession(sess) {
+  if (!sess || !recDbSupported()) return;
+  const list = (await recStore.sessionChunks(sess.id)) || [];
+  if (list.some((c) => c.status !== "transcribed")) return; // keep the audio
+  sess.status = "done";
+  sess.updatedAt = Date.now();
+  await recStore.putSession(Object.assign({}, sess));
+  await deleteChunksForSession(sess.id);
+  if (activeSession === sess) activeSession = null;
+  scheduleSaveStatus();
+}
+
+// Resolves once every chunk of the session is transcribed, or once retries
+// are clearly backing off (network/password trouble) or the timeout passes.
+function waitForSessionDrain(sessionId, timeoutMs) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const check = async () => {
+      const list = (await recStore.sessionChunks(sessionId)) || [];
+      const pending = list.filter((c) => c.status === "pending" || c.status === "transcribing");
+      if (!pending.length) { resolve({ complete: true, pending: 0 }); return; }
+      if (!navigator.onLine) { resolve({ complete: false, pending: pending.length }); return; }
+      const now = Date.now();
+      const blocked = pending.some((c) => (c.nextAttemptAt || 0) > now + 1500);
+      if (blocked || now - started > timeoutMs) { resolve({ complete: false, pending: pending.length }); return; }
+      setTimeout(check, 600);
+    };
+    check();
+  });
+}
+
+async function initLocalSave() {
+  if (!recDbSupported()) return;
+  const db = await openRecDb();
+  if (!db) return;
+  // A chunk that was mid-request when the tab died goes back to the queue.
+  const all = (await recStore.allChunks()) || [];
+  for (const c of all) {
+    if (c.status === "transcribing") { c.status = "pending"; await recStore.putChunk(c); }
+  }
+  const sessions = (await recStore.allSessions()) || [];
+  const cutoff = Date.now() - REC_KEEP_DONE_MS;
+  for (const s of sessions) {
+    if (s.status === "done" && (s.updatedAt || s.createdAt || 0) < cutoff) {
+      await recStore.deleteSession(s.id);
+    } else if (s.uploadState === "sending") {
+      // The tab was closed while the request was in flight; retry it later
+      // (the server dedupes on client_session_id, so a resend is safe).
+      s.uploadState = "pending";
+      s.updatedAt = Date.now();
+      await recStore.putSession(Object.assign({}, s));
+    }
+  }
+  await checkUnfinishedSession();
+  startRetryTimer();
+  scheduleSaveStatus();
+  processChunkQueue();
+  retryPendingWork();
+}
+
+// -------- media session + unload guard --------
+function updateMediaSession() {
+  if (!("mediaSession" in navigator)) return;
+  try {
+    if (recording) {
+      if (typeof MediaMetadata !== "undefined") {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: "Athan — recording lecture",
+          artist: "Athan",
+          album: titleInput.value.trim() || "Lecture recorder",
+        });
+      }
+      navigator.mediaSession.playbackState = "playing";
+      navigator.mediaSession.setActionHandler("stop", () => { stopRecording(); });
+    } else {
+      navigator.mediaSession.metadata = null;
+      navigator.mediaSession.playbackState = "none";
+      try { navigator.mediaSession.setActionHandler("stop", null); } catch (e) {}
+    }
+  } catch (e) {}
+}
+window.addEventListener("beforeunload", (e) => {
+  if (!recording && !hasUnsavedWork) return;
+  e.preventDefault();
+  e.returnValue = ""; // browsers show their own generic "leave?" prompt
+});
+
 // -------- recording --------
 async function startRecording() {
   if (recording || starting || processing) return; // ignore double clicks / clicks while starting
@@ -1430,26 +2114,77 @@ async function startRecording() {
     if (apiTokenInput.value.trim() && !(await verifySavedPassword())) clearSavedPassword();
     ensurePassword();
   }
+  if (!activeSession) {
+    // A brand-new lecture: fresh local session, counters and clock.
+    hideResumeCard();
+    ensureActiveSession();
+    chunkSeq = 0;
+    segIndex = 0;
+    recBaseMs = 0;
+  } else {
+    // Resumed lecture: keep its id, chunk numbering and elapsed time so the
+    // final session upload keeps the original timestamps.
+    activeSession.status = "recording";
+  }
   let mic = null, ctx = null;
   try {
     mic = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true }
     });
-    ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+    try {
+      ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: REC_SAMPLE_RATE });
+    } catch (e) {
+      // Some browsers refuse the sampleRate option: the worklet resamples.
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+    }
     await ctx.resume();
     const src = ctx.createMediaStreamSource(mic);
     const an = ctx.createAnalyser();
     an.fftSize = 512;
-    const proc = ctx.createScriptProcessor(4096, 1, 1);
-    const g = ctx.createGain();
-    g.gain.value = 0; // swallow output so the mic doesn't echo through speakers
     src.connect(an);
-    src.connect(proc);
-    proc.connect(g);
-    g.connect(ctx.destination);
-    proc.onaudioprocess = (e) => {
-      if (recording) chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
-    };
+    let proc = null, g = null, usingWorklet = false;
+    if (ctx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+      try {
+        await ctx.audioWorklet.addModule("/recorder-worklet.js");
+        proc = new AudioWorkletNode(ctx, "athan-recorder", {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          outputChannelCount: [1],
+          processorOptions: { targetSampleRate: REC_SAMPLE_RATE },
+        });
+        // The worklet sends 16 kHz mono Int16 PCM; the app keeps Float32
+        // samples so encodeWav and the segment timer behave as before.
+        proc.port.onmessage = (ev) => {
+          if (!recording) return;
+          const pcm = ev.data;
+          if (!pcm || typeof pcm.length !== "number") return;
+          const f = new Float32Array(pcm.length);
+          for (let i = 0; i < pcm.length; i++) f[i] = pcm[i] / 32768;
+          chunks.push(f);
+        };
+        g = ctx.createGain();
+        g.gain.value = 0; // swallow output so the mic doesn't echo through speakers
+        src.connect(proc);
+        proc.connect(g);
+        g.connect(ctx.destination);
+        usingWorklet = true;
+      } catch (e) {
+        // Older browser, blocked module or insecure context: fall back below.
+        proc = null;
+        g = null;
+      }
+    }
+    if (!usingWorklet) {
+      proc = ctx.createScriptProcessor(4096, 1, 1);
+      g = ctx.createGain();
+      g.gain.value = 0;
+      src.connect(proc);
+      proc.connect(g);
+      g.connect(ctx.destination);
+      proc.onaudioprocess = (e) => {
+        if (recording) chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+      };
+    }
     stream = mic; audioCtx = ctx; sourceNode = src; analyser = an; processor = proc; gainNode = g;
   } catch (e) {
     if (mic) mic.getTracks().forEach((t) => t.stop());
@@ -1467,10 +2202,11 @@ async function startRecording() {
   recordBtn.classList.add("recording");
   recordLabel.textContent = "Stop recording";
   recStartedAt = Date.now();
-  recStartedIso = new Date(recStartedAt).toISOString().slice(0, 19);
+  if (!recStartedIso) recStartedIso = new Date(recStartedAt).toISOString().slice(0, 19);
   segStartedAt = recStartedAt;
   acquireWakeLock();
-  elapsedEl.textContent = "00:00";
+  updateMediaSession();
+  elapsedEl.textContent = fmtClock(recBaseMs);
   waveformEl.setAttribute("aria-valuenow", "0");
   setStatus("Recording…", "Speak now — chunks are transcribed as they accumulate.");
   const every = parseInt(segmentSecSel.value, 10);
@@ -1480,11 +2216,13 @@ async function startRecording() {
   }
   tickMeters();
   levelLoop();
+  persistActiveSession(true);
   syncControls();
 }
 
 async function stopRecording() {
   if (!recording) return;
+  recBaseMs = recordedMs(); // freeze the elapsed clock (resume keeps it)
   recording = false;
   clearInterval(segmentTimer);
   segmentTimer = null;
@@ -1495,7 +2233,10 @@ async function stopRecording() {
   const st = stream, ctx = audioCtx, proc = processor, src = sourceNode;
   stream = audioCtx = processor = sourceNode = gainNode = analyser = null;
   finalizeSegment();
-  if (proc) proc.disconnect();
+  if (proc) {
+    try { if (proc.port) proc.port.close(); } catch (e) {}
+    proc.disconnect();
+  }
   if (src) src.disconnect();
   if (st) st.getTracks().forEach((t) => t.stop());
   if (ctx) ctx.close().catch(() => {});
@@ -1507,6 +2248,14 @@ async function stopRecording() {
   heroCard.classList.remove("recording");
   recordBtn.classList.remove("recording");
   recordLabel.textContent = "Start recording";
+  updateMediaSession();
+  if (activeSession) {
+    activeSession.status = "stopped";
+    activeSession.elapsedMs = recBaseMs;
+    activeSession.updatedAt = Date.now();
+    const snap = Object.assign({}, activeSession);
+    persistChain = persistChain.then(() => recStore.putSession(snap)).catch(() => {});
+  }
   await finishAudio();
 }
 
@@ -1516,19 +2265,47 @@ async function finishAudio() {
   syncControls();
   recordLabel.textContent = "Processing…";
   setStatus("Transcribing…", "Finishing the last chunks.");
+  let keptQueued = false;
   try {
-    await queue.catch(() => {});
+    await persistChain.catch(() => {});
+    const sess = activeSession;
+    if (sess && recDbSupported()) {
+      processChunkQueue();
+      const drained = await waitForSessionDrain(sess.id, 90000);
+      if (!drained.complete) {
+        // Never lose audio: everything stays on this device and retries.
+        sess.status = "stopped";
+        sess.updatedAt = Date.now();
+        await recStore.putSession(Object.assign({}, sess));
+        setStatus("Saved on this device", drained.pending + " chunk(s) waiting to transcribe — retrying automatically.");
+        notice("Lecture saved on this device — will sync when online");
+        showResumeCard(sess);
+        scheduleSaveStatus();
+        keptQueued = true;
+        return;
+      }
+    } else {
+      await queue.catch(() => {});
+    }
     if (transcriptParts.join("").trim()) {
       setStatus("Preparing notes…", "Structuring the transcript into study notes.");
       await maybeAutoSummarize();
     } else {
       setStatus("Ready to record", "No speech was transcribed — check the microphone and try again.");
     }
+    const s = activeSession;
+    if (s) {
+      const waitingUpload = s.uploadState === "pending" || s.uploadState === "sending";
+      if (!waitingUpload && (s.uploadState === "sent" || lastAi)) await completeSession(s);
+    }
   } finally {
     processing = false;
     recordLabel.textContent = "Start recording";
     syncControls();
-    if (transcriptParts.join("").trim()) {
+    // The lecture is no longer "being recorded": its remaining work (chunk
+    // retries, queued upload) lives in IndexedDB and in the resume banner.
+    if (!recording) activeSession = null;
+    if (!keptQueued && transcriptParts.join("").trim()) {
       setStatus("Ready to record", "Done. Press Start to record again — your transcript stays above.");
     }
   }
@@ -1756,8 +2533,11 @@ async function uploadAndTrack() {
   const gen = notesGen;
   lastAi = null;
   setNotesPlaceholder("Generating your study notes…");
-  const server = serverUrl();
-  const clientId = "ui-" + new Date().toISOString().replace(/[:.]/g, "-");
+  const sess = activeSession;
+  const server = serverUrl() || (sess && sess.serverUrl) || "";
+  // Reuse the session's client id across retries: the server dedupes on it,
+  // so a resend after a network drop can never create a duplicate session.
+  const clientId = (sess && sess.clientSessionId) || ("ui-" + new Date().toISOString().replace(/[:.]/g, "-"));
   let data;
   try {
     aiStatusEl.textContent = "Uploading to server…";
@@ -1768,13 +2548,23 @@ async function uploadAndTrack() {
       subject: subjectInput.value.trim(),
       class_group: "",
       started_at: recStartedIso || new Date().toISOString().slice(0, 19),
-      duration_sec: recStartedAt ? Math.round((Date.now() - recStartedAt) / 1000) : 0,
+      duration_sec: recBaseMs ? Math.round(recBaseMs / 1000) : (recStartedAt ? Math.round((Date.now() - recStartedAt) / 1000) : 0),
       transcript_text: text,
       segments: [],
       client_session_id: clientId,
       recorder: recorderInput.value.trim(),
       chat_id: groupSelect.value || null,
     });
+    // Save the exact request BEFORE sending: a refresh or a network drop can
+    // never lose the finished lecture.
+    if (sess && recDbSupported()) {
+      sess.serverUrl = server;
+      sess.uploadPayload = payload;
+      sess.uploadState = "pending";
+      sess.updatedAt = Date.now();
+      await recStore.putSession(Object.assign({}, sess));
+      scheduleSaveStatus();
+    }
     let res = await fetch(server + "/api/sessions", {
       method: "POST", headers: authHeaders(), body: payload,
     });
@@ -1786,9 +2576,42 @@ async function uploadAndTrack() {
     data = await res.json().catch(() => ({}));
     if (res.status === 401) { clearSavedPassword(); throw new Error("wrong server password — it will be asked again when you send"); }
     if (!res.ok) throw new Error(data.error || ("server error " + res.status));
+    if (sess && recDbSupported()) {
+      sess.uploadState = "sent";
+      sess.serverSessionId = data.id || null;
+      sess.lastError = "";
+      sess.updatedAt = Date.now();
+      await recStore.putSession(Object.assign({}, sess));
+      scheduleSaveStatus();
+    }
   } catch (e) {
     aiBusy = false;
+    const offlineish = !navigator.onLine || e instanceof TypeError ||
+      /failed to fetch|networkerror|load failed|network/i.test(e.message || "");
+    if (sess && recDbSupported() && offlineish && sess.uploadPayload) {
+      // Keep the lecture queued; the retry worker sends it when online.
+      sess.uploadState = "pending";
+      sess.lastError = e.message || "offline";
+      sess.nextUploadAt = Date.now() + 30000;
+      sess.updatedAt = Date.now();
+      await recStore.putSession(Object.assign({}, sess));
+      scheduleSaveStatus();
+      aiStatusEl.textContent = "Saved on this device — will send when online.";
+      setNotesPlaceholder("Lecture saved on this device. It will be sent to the server automatically when you are back online.");
+      notice("Lecture saved on this device");
+      syncControls();
+      return;
+    }
     showError("Upload to server failed (" + e.message + "). Showing local AI notes instead.");
+    if (sess && recDbSupported()) {
+      // The server rejected the request: do not keep retrying it in the
+      // background. The local notes below are the fallback result.
+      sess.uploadState = "failed";
+      sess.lastError = e.message || "";
+      sess.updatedAt = Date.now();
+      await recStore.putSession(Object.assign({}, sess));
+      scheduleSaveStatus();
+    }
     await summarizeWithAi();
     return;
   }
@@ -2032,6 +2855,40 @@ fileInput.addEventListener("change", async () => {
   fileInput.value = "";
 });
 
+// ---- resume banner: continue an unfinished lecture or clear it
+if (resumeBtn) resumeBtn.addEventListener("click", async () => {
+  if (recording || starting || processing) return; // never swap the session under a running recording
+  const s = resumeSession;
+  if (!s) return;
+  hideResumeCard();
+  await restoreSession(s);
+  if (s.status === "recording") startRecording();
+  else finishAudio();
+});
+if (discardBtn) discardBtn.addEventListener("click", async () => {
+  const s = resumeSession;
+  if (!s) return;
+  if (recording && activeSession && activeSession.id === s.id) return;
+  if (!confirm("Discard this unfinished lecture? Its saved audio on this device will be deleted.")) return;
+  hideResumeCard();
+  discardedSessions.add(s.id);
+  await deleteChunksForSession(s.id);
+  await recStore.deleteSession(s.id);
+  if (activeSession && activeSession.id === s.id) activeSession = null;
+  scheduleSaveStatus();
+  notice("Unfinished lecture discarded");
+  await checkUnfinishedSession();
+});
+
+// ---- retry queued work when the network comes back
+window.addEventListener("online", () => {
+  notice("Back online");
+  processChunkQueue();
+  retryPendingWork(true);
+  scheduleSaveStatus();
+});
+window.addEventListener("offline", () => { scheduleSaveStatus(); });
+
 copyBtn.addEventListener("click", async () => {
   const text = transcriptParts.join("\n").trim();
   if (!text) { showError("Nothing to copy yet — record something first."); return; }
@@ -2158,6 +3015,21 @@ tgTestBtn.addEventListener("click", tgTest);
 refreshSession();
 clearTranscript();
 tgRefreshHint();
+initLocalSave();
+
+// PWA: the manifest and service worker are served by the Athan server
+// (same origin). Registration is best effort and never breaks the app.
+(function registerPwa() {
+  if (!("serviceWorker" in navigator)) return;
+  const host = location.hostname;
+  const secure = location.protocol === "https:" || host === "localhost" || host === "127.0.0.1";
+  if (!secure) return;
+  window.addEventListener("load", () => {
+    try {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    } catch (e) {}
+  });
+})();
 
 // Show whether the local model server or hosted Athan server is reachable.
 fetch("/health").then((r) => r.json()).then((h) => {
