@@ -32,6 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -797,17 +798,240 @@ def _llm_text(system, user, api_key, base, model):
     return text
 
 
+# ------------------------------------------- local small-model cleanup (Gemma)
+# Optional second cleanup path for a small local model served by llama.cpp
+# (OpenAI-compatible /v1). It runs SEQUENTIALLY because a local server usually
+# has one slot, and every chunk must pass strict guards: the 270M model is
+# good at Burmese spacing/punctuation but sometimes repeats or drifts.
+# Unset LOCAL_CLEANUP_URL = feature completely off.
+_LOCAL_DEFAULT_MODEL = "gemma-3-270m-burmese-fix"
+_TS_MARKER_RE = re.compile(r"\[\d{1,2}:\d{2}\]")
+_DIGIT_CHARS = "0123456789၀၁၂၃၄၅၆၇၈၉"
+
+
+def _local_cleanup_base():
+    return (os.environ.get("LOCAL_CLEANUP_URL") or "").strip().rstrip("/")
+
+
+def _local_cleanup_model():
+    return (os.environ.get("LOCAL_CLEANUP_MODEL") or "").strip() or _LOCAL_DEFAULT_MODEL
+
+
+def _local_cleanup_timeout():
+    try:
+        return max(10, min(600, int(os.environ.get("LOCAL_CLEANUP_TIMEOUT") or 120)))
+    except ValueError:
+        return 120
+
+
+def _local_cleanup_chunk_chars():
+    try:
+        return max(500, min(12000,
+                            int(os.environ.get("LOCAL_CLEANUP_CHUNK_CHARS") or 3000)))
+    except ValueError:
+        return 3000
+
+
+def _local_cleanup_only():
+    return os.environ.get("LOCAL_CLEANUP_ONLY") in ("1", "true", "True")
+
+
+def _local_cleanup_chunk(chunk, head, base, model):
+    """One chat call to the local OpenAI-compatible server.
+
+    The model card specifies a single user turn containing only the heard
+    transcript (the server applies the Gemma chat template), so `head`
+    (subject/title) is deliberately not sent: the 270M model has a small
+    context and is confused by instructions it was not fine-tuned on.
+    """
+    payload = {
+        "model": model,
+        "temperature": 0,
+        "max_tokens": max(512, min(8192, len(chunk) * 2)),
+        "messages": [{"role": "user", "content": chunk}],
+    }
+    resp = http_json(f"{base}/chat/completions", payload,
+                     timeout=_local_cleanup_timeout(), retries=0)
+    text = (resp["choices"][0]["message"]["content"] or "").strip()
+    # The tiny model sometimes wraps its answer in a markdown fence or leaks
+    # chat-template tokens; both are formatting, not transcript content.
+    lines = text.splitlines()
+    if lines and lines[0].lstrip().startswith("```"):
+        lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    return text.replace("<start_of_turn>", "").replace("<end_of_turn>", "").strip()
+
+
+def _is_content_char(ch):
+    """Burmese letters/vowels/digits + ASCII alphanumerics: characters a
+    cleanup may re-space or punctuate but must not replace."""
+    o = ord(ch)
+    return 0x1000 <= o <= 0x1049 or (o < 128 and ch.isalnum())
+
+
+def _content_dice(a, b):
+    ca = Counter(ch for ch in a if _is_content_char(ch))
+    cb = Counter(ch for ch in b if _is_content_char(ch))
+    total = sum(ca.values()) + sum(cb.values())
+    if not total:
+        return 1.0
+    return 2.0 * sum((ca & cb).values()) / total
+
+
+def _repetition_stats(text, n=24):
+    """(fraction of shingles occurring more than once, max shingle count).
+
+    A loop (the known 270M failure mode) raises both; normal prose keeps a
+    low repeated fraction and a low max count. Compared against the original
+    so legitimately repetitive transcripts (chants, roll call) still pass.
+    """
+    s = re.sub(r"\s+", " ", text or "").strip()
+    if len(s) < n * 2:
+        return 0.0, 0
+    counts = Counter(s[i:i + n] for i in range(len(s) - n + 1))
+    total = float(len(s) - n + 1)
+    return sum(c for c in counts.values() if c > 1) / total, max(counts.values())
+
+
+def _max_line_repeat(text):
+    counts = Counter()
+    for line in (text or "").splitlines():
+        norm = re.sub(r"\s+", " ", line).strip()
+        if len(norm) >= 8:
+            counts[norm] += 1
+    return max(counts.values() or [0])
+
+
+def _validate_local_cleanup(original, cleaned, chunk_original=None):
+    """Strict guards for the small local model's output.
+
+    The 270M model fixes Burmese spacing and punctuation well but tends to
+    repeat list items or drift, so unlike the big-LLM guard we check the
+    whole content, not just length and timestamps:
+      - length ratio 0.6-1.3 overall, 0.5-1.5 per chunk (spacing/punctuation
+        only add a little; fillers/self-corrections remove some)
+      - [MM:SS] markers identical (count, value and order)
+      - digit multiset identical: a changed number is a changed fact
+      - line structure preserved (never collapse everything into one line)
+      - no loop: no line more than 3x more often than in the original, and
+        shingle repetition (repeated fraction and max count) must not jump
+      - Dice similarity on Burmese/ASCII alnum chars >= 0.8 overall
+        (>= 0.75 per chunk): catches invented or truncated text that keeps
+        the length plausible.
+
+    Tradeoff: the thresholds are deliberately conservative. A legitimate
+    cleanup that rewrites a lot (e.g. fixing many misheard words) may be
+    rejected and fall back to the big LLM or the original transcript, which
+    is safe; storing a loop would silently corrupt the lecture notes.
+    Returns (ok, reason). `chunk_original` switches to per-chunk mode: pass
+    the chunk being validated (looser 0.5-1.5 length bound); omit it for the
+    assembled transcript (0.6-1.3).
+    """
+    original = original or ""
+    cleaned = cleaned or ""
+    if not cleaned.strip():
+        return False, "empty result"
+    lo, hi = (0.5, 1.5) if chunk_original is not None else (0.6, 1.3)
+    ratio = len(cleaned) / float(max(len(original), 1))
+    if not lo <= ratio <= hi:
+        return False, f"implausible length ({len(original)} -> {len(cleaned)} chars)"
+    o_ts, c_ts = _TS_MARKER_RE.findall(original), _TS_MARKER_RE.findall(cleaned)
+    if o_ts != c_ts:
+        return False, f"timestamp markers changed ({len(o_ts)} -> {len(c_ts)})"
+    o_digits = Counter(ch for ch in original if ch in _DIGIT_CHARS)
+    c_digits = Counter(ch for ch in cleaned if ch in _DIGIT_CHARS)
+    if o_digits != c_digits:
+        return False, "digit counts changed"
+    o_lines = [ln for ln in original.splitlines() if ln.strip()]
+    c_lines = [ln for ln in cleaned.splitlines() if ln.strip()]
+    if len(o_lines) >= 2:
+        if len(c_lines) < 2:
+            return False, "correction collapsed all lines into one"
+        if not 0.5 <= len(c_lines) / float(len(o_lines)) <= 1.5:
+            return False, f"line count changed ({len(o_lines)} -> {len(c_lines)})"
+    if o_ts:
+        o_ts_lines = sum(1 for ln in original.splitlines() if _TS_MARKER_RE.search(ln))
+        c_ts_lines = sum(1 for ln in cleaned.splitlines() if _TS_MARKER_RE.search(ln))
+        if o_ts_lines != c_ts_lines:
+            return False, f"timestamp lines changed ({o_ts_lines} -> {c_ts_lines})"
+    line_repeat = _max_line_repeat(cleaned)
+    if line_repeat > 3 and line_repeat > _max_line_repeat(original):
+        return False, f"repeated line loop (x{line_repeat})"
+    orig_rep, orig_max = _repetition_stats(original)
+    clean_rep, clean_max = _repetition_stats(cleaned)
+    if clean_max >= 5 and clean_max > orig_max + 2:
+        return False, f"ngram loop (shingle x{clean_max})"
+    if clean_rep > 0.35 and clean_rep > orig_rep + 0.15:
+        return False, f"ngram loop ({clean_rep:.2f} vs {orig_rep:.2f})"
+    dice = _content_dice(original, cleaned)
+    if dice < (0.75 if chunk_original is not None else 0.8):
+        return False, f"content diverged (similarity {dice:.2f})"
+    return True, "ok"
+
+
+def _local_clean_transcript(text, head):
+    """Sequential local cleanup with per-chunk and final validation.
+
+    Returns (cleaned_text, meta); cleaned_text is None on any failure so a
+    partial or mixed correction is never kept.
+    """
+    base = _local_cleanup_base()
+    model = _local_cleanup_model()
+    method = f"local-clean:{model}"
+    chunks = _split_transcript(text, _local_cleanup_chunk_chars())
+    parts = []
+    for i, chunk in enumerate(chunks, 1):
+        part, reason = "", "empty result"
+        for _attempt in range(2):  # one retry for loops/malformed output
+            try:
+                part = _local_cleanup_chunk(chunk, head, base, model)
+            except Exception as exc:  # unreachable server, bad JSON, timeout
+                return None, {"status": "error", "method": method,
+                              "chunks": len(chunks),
+                              "detail": _scrub_secrets(
+                                  f"local server error on chunk {i}/{len(chunks)}: {exc}")[:300]}
+            ok, reason = _validate_local_cleanup(chunk, part, chunk_original=chunk)
+            if ok:
+                break
+            print(f"local cleanup chunk {i}/{len(chunks)} rejected: {reason}", flush=True)
+            part = ""
+        if not part:
+            return None, {"status": "error", "method": method,
+                          "chunks": len(chunks),
+                          "detail": f"chunk {i}/{len(chunks)} rejected: {reason}"}
+        parts.append(part)
+    result = "\n".join(parts).strip()
+    ok, reason = _validate_local_cleanup(text, result)
+    if not ok:
+        return None, {"status": "error", "method": method,
+                      "chunks": len(chunks),
+                      "detail": f"assembled result rejected: {reason}"}
+    return result, {"status": "ok", "method": method, "chunks": len(chunks),
+                    "chars_before": len(text), "chars_after": len(result)}
+
+
 def clean_transcript(session):
-    """Fix ASR errors with the LLM before structuring.
+    """Fix ASR errors before structuring (local small model and/or big LLM).
+
+    Two optional backends, both off by default:
+      - local small model (LOCAL_CLEANUP_URL): sequential, strictly guarded
+      - big LLM (LLM_API_KEY / OPENAI_API_KEY): the original path
+    When a local URL is configured it runs first; a rejected local result
+    falls back to the big LLM unless LOCAL_CLEANUP_ONLY=1. Without a local
+    URL the behavior is exactly the original one.
 
     Returns (cleaned_text, meta). cleaned_text is None when skipped/failed;
-    the original transcript is never modified or lost. Disable with
-    TRANSCRIPT_CLEANUP=0. Max input length is capped to protect free-tier
-    rate limits (TRANSCRIPT_CLEANUP_MAX_CHARS, default 150000 ≈ a 1-hour
-    session). LLM calls retry on 429/5xx (LLM_MAX_RETRIES, default 4).
+    the original transcript is never modified or lost. Disable everything
+    with TRANSCRIPT_CLEANUP=0. Max input length is capped to protect
+    free-tier rate limits (TRANSCRIPT_CLEANUP_MAX_CHARS, default 150000 ≈ a
+    1-hour session) and applies to both backends. LLM calls retry on 429/5xx
+    (LLM_MAX_RETRIES, default 4).
     """
+    local_base = _local_cleanup_base()
     api_key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
-    if not api_key:
+    if not api_key and not local_base:
         return None, {"status": "skipped", "detail": "no LLM key — original transcript used"}
     if os.environ.get("TRANSCRIPT_CLEANUP") in ("0", "false", "False"):
         return None, {"status": "disabled", "detail": "TRANSCRIPT_CLEANUP=0"}
@@ -821,6 +1045,24 @@ def clean_transcript(session):
     if len(text) > max_chars:
         return None, {"status": "skipped",
                       "detail": f"transcript longer than {max_chars} chars — raise TRANSCRIPT_CLEANUP_MAX_CHARS to clean it"}
+    local_meta = None
+    if local_base:
+        local_text, local_meta = _local_clean_transcript(text, head)
+        if local_text:
+            return local_text, {"status": "ok", "method": local_meta["method"],
+                                "chunks": local_meta["chunks"],
+                                "chars_before": len(text), "chars_after": len(local_text),
+                                "via": "local", "skipped_big_llm": True}
+        if not api_key or _local_cleanup_only():
+            detail = local_meta.get("detail") or "local cleanup failed"
+            if _local_cleanup_only():
+                detail += " (LOCAL_CLEANUP_ONLY=1: big-LLM fallback disabled)"
+            elif not api_key:
+                detail += " (no LLM key to fall back to)"
+            return None, {"status": local_meta.get("status") or "error",
+                          "method": local_meta.get("method")
+                          or f"local-clean:{_local_cleanup_model()}",
+                          "detail": detail, "via": "local"}
     chunks = _split_transcript(text, _clean_chunk_chars())
 
     def _clean_chunk(job):
@@ -852,9 +1094,13 @@ def clean_transcript(session):
     if not 0.5 <= len(result) / max(len(text), 1) <= 1.5:
         return None, {"status": "error",
                       "detail": f"implausible length ({len(text)} -> {len(result)} chars)"}
-    return result, {"status": "ok", "method": f"llm-clean:{model}",
-                    "chunks": len(chunks), "chars_before": len(text),
-                    "chars_after": len(result)}
+    meta = {"status": "ok", "method": f"llm-clean:{model}",
+            "chunks": len(chunks), "chars_before": len(text),
+            "chars_after": len(result)}
+    if local_meta is not None:
+        meta["fallback_from"] = "local"
+        meta["local_detail"] = local_meta.get("detail")
+    return result, meta
 
 
 def structure_with_cleanup(session):
