@@ -1916,14 +1916,37 @@ class Handler(BaseHTTPRequestHandler):
                         "telegram": bool(os.environ.get("TELEGRAM_BOT_TOKEN")),
                         "asr": bool(os.environ.get("ASR_URL")),
                         "auth_required": bool(os.environ.get("API_TOKEN"))})
-        elif self.path in ("/", "/index.html"):
-            page = UI_PATH
-            if not page.is_file():
-                self._json({"error": "UI not found", "expected": str(page)}, 404)
+        elif self.path.split("?", 1)[0] in (
+                "/", "/index.html", "/manifest.webmanifest", "/sw.js",
+                "/recorder-worklet.js", "/icon.svg", "/favicon.ico"):
+            # Static UI assets: a strict whitelist, always read from the UI
+            # directory (never built from the request path, so no traversal).
+            path = self.path.split("?", 1)[0]
+            if path == "/favicon.ico":
+                self.send_response(204)
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
                 return
-            data = page.read_bytes()
+            ui_dir = UI_PATH.parent
+            assets = {
+                "/": (UI_PATH, "text/html; charset=utf-8", "no-store"),
+                "/index.html": (UI_PATH, "text/html; charset=utf-8", "no-store"),
+                "/manifest.webmanifest": (
+                    ui_dir / "manifest.webmanifest",
+                    "application/manifest+json; charset=utf-8", "public, max-age=86400"),
+                "/sw.js": (ui_dir / "sw.js", "text/javascript; charset=utf-8", "no-store"),
+                "/recorder-worklet.js": (
+                    ui_dir / "recorder-worklet.js",
+                    "text/javascript; charset=utf-8", "public, max-age=3600"),
+                "/icon.svg": (ui_dir / "icon.svg", "image/svg+xml", "public, max-age=86400"),
+            }
+            asset, content_type, cache_control = assets[path]
+            if not asset.is_file():
+                self._json({"error": "UI not found", "expected": str(asset)}, 404)
+                return
+            data = asset.read_bytes()
             self.send_response(200)
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", cache_control)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
@@ -1932,8 +1955,9 @@ class Handler(BaseHTTPRequestHandler):
                              "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
                              "font-src 'self' https://fonts.gstatic.com data:; "
                              "img-src 'self' data: blob:; media-src 'self' blob:; "
-                             "connect-src 'self' https: http:; frame-ancestors 'none'; base-uri 'self'")
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+                             "connect-src 'self' https: http:; worker-src 'self'; "
+                             "manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
