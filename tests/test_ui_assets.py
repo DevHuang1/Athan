@@ -22,11 +22,19 @@ ENV_KEYS = ("UI_PATH", "DATA_DIR", "DATABASE_URL", "API_TOKEN")
 
 
 def load_module(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+    saved_no_dotenv = os.environ.get("ATHAN_NO_DOTENV")
+    os.environ["ATHAN_NO_DOTENV"] = "1"
+    try:
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        if saved_no_dotenv is None:
+            os.environ.pop("ATHAN_NO_DOTENV", None)
+        else:
+            os.environ["ATHAN_NO_DOTENV"] = saved_no_dotenv
 
 
 def http_get(base, path, headers=None):

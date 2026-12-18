@@ -58,7 +58,11 @@ def _load_dotenv():
     Searches cwd, this file's directory, then the project root. Real
     environment variables (e.g. set by Railway) always take precedence;
     values are never printed. Production deployments don't need this.
+    Tests set ATHAN_NO_DOTENV=1 so importing the module never reads a
+    developer's .env into the test process.
     """
+    if os.environ.get("ATHAN_NO_DOTENV") in ("1", "true", "True"):
+        return
     here = Path(__file__).resolve().parent
     for cand in (Path.cwd() / ".env", here / ".env", here.parent / ".env"):
         if not cand.is_file():

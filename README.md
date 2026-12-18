@@ -202,7 +202,10 @@ Telegram webhook: 300/min). When a token is set, the web UI asks for the
 password once on open (popup gate, verified against the server) and
 remembers it on that device; auth failures forget any wrong saved password.
 The page is served with `no-store`, CSP, `nosniff`, frame and referrer
-policies. Passwords are never interpolated into SQL (all queries are
+policies. UI assets and JSON/markdown responses ≥ 1 KB are gzip-compressed
+when the client accepts it (UI shell ~141 KB → ~35 KB, compressed once and
+cached by file mtime); ASR calls share keepalive connections to the private
+`athan-asr` service. Passwords are never interpolated into SQL (all queries are
 parameterized), Telegram HTML output is escaped, and the LLM prompts treat
 transcripts as data — never as instructions.
 
@@ -230,6 +233,8 @@ Setup from scratch:
 |---|---|---|
 | `API_TOKEN` | strongly recommended | shared secret; the client sends `Authorization: Bearer <token>` (set `ATHAN_API_TOKEN` locally or pass `--api-token`) |
 | `DATABASE_URL` | for Railway | Postgres connection string (on Railway: `${{Postgres.DATABASE_URL}}`). When set, SQLite/`DATA_DIR` is ignored |
+| `DB_POOL_SIZE` / `DB_POOL_IDLE_SEC` / `DB_POOL_PING_SEC` | optional | idle Postgres connection pool (default 8 idle connections, 300 s idle expiry, ping after 30 s idle). Avoids a fresh TCP+auth connection on every `db()` call; `DB_POOL_SIZE=0` disables pooling |
+| `ASR_CONCURRENCY` | optional | parallel ASR pieces for long uploads (default 4, matching the ASR service's 4 llama.cpp slots); set 2 on a memory-tight container |
 | `ASR_URL` | for Railway transcription | base URL of the ASR service (`asr/Dockerfile`, llama.cpp + Raj GGUF). Without it, `/transcribe` explains that no ASR is configured |
 | `ASR_VAD` / `ASR_VAD_*` | optional, on by default | pure-Python voice activity detection (`server/vad.py`): skips silent audio, splits at speech pauses instead of hard 30 s cuts. `ASR_VAD=0` restores fixed splitting; thresholds tunable (`ASR_VAD_THRESHOLD`, `ASR_VAD_MIN_SILENCE_SEC`, …) |
 | `LOCAL_CLEANUP_URL` | optional | OpenAI-compatible endpoint of a local llama.cpp server running the tiny Gemma-3-270M Burmese cleanup model (`saturngod/gemma-3-270m-burmese-fix-GGUF`). Runs before the big-LLM cleanup with strict timestamp/digit/loop guards and safe fallback (`LOCAL_CLEANUP_MODEL`, `LOCAL_CLEANUP_ONLY=1`, …) |

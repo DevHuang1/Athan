@@ -50,11 +50,19 @@ def load_server_module(name, tmpdir, ui_path=None):
         for key in ("ASR_CONCURRENCY", "DB_POOL_SIZE", "DB_POOL_IDLE_SEC",
                     "DB_POOL_PING_SEC"):
             os.environ.pop(key, None)
-        os.chdir(tmpdir)  # no .env in the worktree: _load_dotenv() no-op
+        saved_no_dotenv = os.environ.get("ATHAN_NO_DOTENV")
+        os.environ["ATHAN_NO_DOTENV"] = "1"
+        os.chdir(tmpdir)  # never read a developer's .env into the test env
         spec = importlib.util.spec_from_file_location(name, ROOT / "server" / "server.py")
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
-        spec.loader.exec_module(module)
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            if saved_no_dotenv is None:
+                os.environ.pop("ATHAN_NO_DOTENV", None)
+            else:
+                os.environ["ATHAN_NO_DOTENV"] = saved_no_dotenv
         return module
     finally:
         os.chdir(saved_cwd)

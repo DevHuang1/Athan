@@ -22,8 +22,10 @@ _TMP = tempfile.TemporaryDirectory()
 def _load_server():
     os.environ["DATA_DIR"] = _TMP.name
     os.environ.pop("DATABASE_URL", None)
-    # Run the import from a bare temp dir so _load_dotenv() cannot pick up a
-    # developer's .env (the worktree itself has none).
+    # Prevent _load_dotenv() from reading the repo-root .env into the process
+    # env when tests run in a real checkout (the worktree has no .env).
+    saved_no_dotenv = os.environ.get("ATHAN_NO_DOTENV")
+    os.environ["ATHAN_NO_DOTENV"] = "1"
     old_cwd = os.getcwd()
     os.chdir(_TMP.name)
     try:
@@ -33,6 +35,10 @@ def _load_server():
         spec.loader.exec_module(mod)
     finally:
         os.chdir(old_cwd)
+        if saved_no_dotenv is None:
+            os.environ.pop("ATHAN_NO_DOTENV", None)
+        else:
+            os.environ["ATHAN_NO_DOTENV"] = saved_no_dotenv
     return mod
 
 
