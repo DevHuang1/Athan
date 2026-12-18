@@ -13,6 +13,7 @@ Postgres service; needs psycopg), else SQLite under DATA_DIR for local dev.
 No other pip dependencies.
 """
 import argparse
+import gzip
 import hashlib
 import http.client
 import hmac
@@ -143,24 +144,60 @@ class PGConn:
     executescript), so this adapter keeps one code path for both backends.
     Rows are dicts (psycopg dict_row), which supports the same row["col"]
     and dict(row) access used for sqlite3.Row.
+
+    `close()` returns the underlying connection to the pool when `pool_dsn`
+    is set (see _pg_db); `discard()` always closes it physically.
     """
 
-    def __init__(self, conn):
+    def __init__(self, conn, pool_dsn=None):
         self.conn = conn
+        self._pool_dsn = pool_dsn
+        self._closed = False
+
+    def _check_open(self):
+        if self._closed:
+            raise RuntimeError("database connection is closed")
 
     def execute(self, sql, params=()):
+        self._check_open()
         return _PGCursor(self.conn.execute(_pg_sql(sql), params))
 
     def executescript(self, script):
+        self._check_open()
         for stmt in (s.strip() for s in script.split(";")):
             if stmt:
                 self.conn.execute(stmt)
 
     def commit(self):
+        self._check_open()
         self.conn.commit()
 
     def close(self):
-        self.conn.close()
+        if self._closed:
+            return
+        self._closed = True
+        raw, self.conn = self.conn, None
+        if raw is None:
+            return
+        if self._pool_dsn is not None:
+            _pg_pool_return(self._pool_dsn, raw)
+            return
+        try:
+            raw.close()
+        except Exception:
+            pass
+
+    def discard(self):
+        """Close the physical connection instead of pooling it (on errors)."""
+        if self._closed:
+            return
+        self._closed = True
+        raw, self.conn = self.conn, None
+        if raw is not None:
+            try:
+                raw.close()
+            except Exception:
+                pass
 
 
 # Schema/migrations run ONCE per process. db() is called many times per
@@ -207,6 +244,117 @@ def _ensure_db_schema(conn):
         _DB_READY[key] = True
 
 
+# Lightweight Postgres connection pool. On Railway, Postgres is a separate
+# service on the private network: every fresh psycopg connection pays TCP +
+# SCRAM auth + server backend startup, and a single HTTP request makes
+# several db() calls (settings reads, auth/status polls, delivery steps).
+# Reusing idle connections removes that per-call round trip. psycopg
+# connections are not safe to share concurrently, so checkout pops one raw
+# connection from the list under a lock and close() returns it once; the
+# number of *idle* connections is capped by DB_POOL_SIZE (0 disables
+# pooling = old behaviour). Pooled connections are rolled back on return
+# (read-only execute() leaves psycopg in an implicit transaction) and
+# validated with SELECT 1 after DB_POOL_PING_SEC idle seconds so a backend
+# dropped by Postgres is discarded instead of failing the next caller.
+_PG_POOL = {}  # dsn -> [(raw_conn, idle_since_monotonic), ...]
+_PG_POOL_LOCK = threading.Lock()
+
+
+def _env_int(name, default, low, high):
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, value))
+
+
+def _pg_pool_size():
+    return _env_int("DB_POOL_SIZE", 8, 0, 32)
+
+
+def _pg_pool_idle_sec():
+    return _env_int("DB_POOL_IDLE_SEC", 300, 1, 3600)
+
+
+def _pg_pool_ping_sec():
+    return _env_int("DB_POOL_PING_SEC", 30, 0, 3600)
+
+
+def _pg_close_quiet(raw):
+    if raw is None:
+        return
+    try:
+        raw.close()
+    except Exception:
+        pass
+
+
+def _pg_pool_take(dsn):
+    if _pg_pool_size() <= 0:
+        return None
+    now = time.monotonic()
+    raw, idle_since = None, 0.0
+    stale = []
+    max_idle_sec = _pg_pool_idle_sec()
+    with _PG_POOL_LOCK:
+        entries = _PG_POOL.get(dsn)
+        if entries:
+            while entries:
+                cand, since = entries.pop()
+                if getattr(cand, "closed", False) or now - since > max_idle_sec:
+                    stale.append(cand)
+                    continue
+                raw, idle_since = cand, since
+                break
+    for dead in stale:
+        _pg_close_quiet(dead)
+    if raw is None:
+        return None
+    if now - idle_since >= _pg_pool_ping_sec():
+        try:
+            cur = raw.execute("SELECT 1")
+            try:
+                cur.fetchone()
+            finally:
+                close = getattr(cur, "close", None)
+                if close is not None:
+                    close()
+            raw.rollback()
+        except Exception:
+            _pg_close_quiet(raw)
+            return None
+    return raw
+
+
+def _pg_pool_return(dsn, raw):
+    if raw is None:
+        return
+    if _pg_pool_size() <= 0:
+        _pg_close_quiet(raw)
+        return
+    try:
+        if getattr(raw, "closed", False):
+            raise RuntimeError("connection is closed")
+        # End any implicit transaction from a read; if the connection cannot
+        # be reset cleanly, throw it away instead of handing it to a caller.
+        raw.rollback()
+    except Exception:
+        _pg_close_quiet(raw)
+        return
+    now = time.monotonic()
+    keep = False
+    with _PG_POOL_LOCK:
+        entries = _PG_POOL.setdefault(dsn, [])
+        if len(entries) < _pg_pool_size():
+            entries.append((raw, now))
+            keep = True
+    if not keep:
+        _pg_close_quiet(raw)
+
+
 def _pg_db():
     try:
         import psycopg
@@ -215,11 +363,17 @@ def _pg_db():
         raise SystemExit(
             "DATABASE_URL is set but psycopg is not installed. "
             "Install it with:  .venv/bin/pip install 'psycopg[binary]'") from e
-    conn = PGConn(psycopg.connect(DATABASE_URL, row_factory=dict_row))
+    dsn = DATABASE_URL
+    raw = _pg_pool_take(dsn)
+    pooled = raw is not None
+    if raw is None:
+        raw = psycopg.connect(dsn, row_factory=dict_row)
+        pooled = _pg_pool_size() > 0
+    conn = PGConn(raw, pool_dsn=dsn if pooled else None)
     try:
         _ensure_db_schema(conn)
     except Exception:
-        conn.close()
+        conn.discard()
         raise
     return conn
 
@@ -643,17 +797,20 @@ def _split_wav(wav_bytes, max_sec=30):
 
 
 def _asr_workers():
-    """Parallel ASR pieces for long uploads (ASR_CONCURRENCY, default 2).
-    The llama.cpp server runs 4 slots (n_slots=4 at the pinned revision,
-    kv_unified), so it serves concurrent requests natively; the old strictly
-    sequential client used one slot while pieces queued. 2 (not 4) keeps CPU
-    contention on the 4-thread pool modest. Set ASR_CONCURRENCY=1 to restore
-    the old sequential behaviour. Live 6s segments are single pieces and are
-    unaffected either way."""
+    """Parallel ASR pieces for long uploads (ASR_CONCURRENCY, default 4).
+
+    The pinned llama.cpp server runs 4 slots with a unified KV pool by
+    default (n_parallel auto -> 4, kv_unified=true; confirmed in its startup
+    log on Railway), and continuous batching decodes concurrent sequences in
+    one batch on the same thread pool. Filling all 4 slots therefore spends
+    otherwise idle CPU without growing the fixed model/context allocation.
+    Set ASR_CONCURRENCY=1 (or 2 on a memory-tight container) to reduce
+    concurrency. Live 6s segments are single pieces and are unaffected
+    either way."""
     try:
-        return max(1, min(4, int(os.environ.get("ASR_CONCURRENCY") or 2)))
+        return max(1, min(4, int(os.environ.get("ASR_CONCURRENCY") or 4)))
     except ValueError:
-        return 2
+        return 4
 
 
 def _vad_enabled():
@@ -683,10 +840,53 @@ def _asr_request(asr, wav_bytes):
 
 def _asr_request_once(asr, wav_bytes):
     body, ctype = _multipart_wav(wav_bytes)
-    req = urllib.request.Request(asr + "/v1/audio/transcriptions", data=body, method="POST")
-    req.add_header("Content-Type", ctype)
-    with urllib.request.urlopen(req, timeout=900) as resp:
-        result = json.loads(resp.read().decode("utf-8"))
+    url = asr + "/v1/audio/transcriptions"
+    parsed = urllib.parse.urlsplit(url)
+    scheme = parsed.scheme or "http"
+    host = parsed.hostname or ""
+    port = parsed.port or (443 if scheme == "https" else 80)
+    path = parsed.path or "/"
+    if parsed.query:
+        path += "?" + parsed.query
+    timeout = 900
+    # Reuse the keepalive pool from http_json: a long upload sends ~120
+    # 30 s pieces to the private ASR service, and urllib would open a fresh
+    # TCP connection for each one.
+    stale_retried = False
+    while True:
+        conn, reused = _http_pool_get(scheme, host, port)
+        if conn is None:
+            conn_cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
+            conn = conn_cls(host, port, timeout=timeout)
+        else:
+            conn.timeout = timeout
+            if conn.sock is not None:
+                conn.sock.settimeout(timeout)
+        try:
+            conn.request("POST", path, body=body, headers={"Content-Type": ctype})
+            resp = conn.getresponse()
+            raw = resp.read()
+            status = resp.status
+        except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError):
+            conn.close()
+            if reused and not stale_retried:
+                stale_retried = True
+                continue  # idle pooled connection was closed; retry fresh
+            raise
+        except Exception:
+            conn.close()
+            raise
+        if resp.will_close or conn.sock is None:
+            conn.close()
+        else:
+            _http_pool_put(scheme, host, port, conn)
+        if not (200 <= status < 400):
+            text = raw.decode("utf-8", "replace")
+            # HTTPError keeps _asr_request()'s retry-on-429/5xx behaviour.
+            raise urllib.error.HTTPError(
+                url, status, f"HTTP {status}", resp.headers, None)
+        result = json.loads(raw.decode("utf-8"))
+        break
     text = result.get("text") or ""
     language = result.get("language")
     # llama.cpp's ASR output looks like "language Burmese<asr_text>…".
@@ -2116,6 +2316,71 @@ class _Server(ThreadingHTTPServer):
     request_queue_size = 128
 
 
+# Static UI assets are read and gzipped once per file version instead of on
+# every request. index.html is ~140 KB uncompressed (~35 KB gzipped): it is
+# served no-store, so a phone on campus Wi-Fi re-fetches the whole shell on
+# each load. Cache keyed by path+mtime+size so edits/restarts pick up changes.
+_STATIC_CACHE = {}
+_STATIC_CACHE_LOCK = threading.Lock()
+_GZIP_MIN_BYTES = 1024
+
+
+def _accepts_gzip(header):
+    """True when Accept-Encoding permits gzip (explicit q=0 / * only wins)."""
+    if not header:
+        return False
+    gzip_q = None
+    star_q = None
+    for part in header.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        token, _, params = part.partition(";")
+        token = token.strip().lower()
+        if token not in ("gzip", "*"):
+            continue
+        q = 1.0
+        for param in params.split(";"):
+            key, sep, val = param.partition("=")
+            if sep and key.strip().lower() == "q":
+                try:
+                    q = float(val.strip())
+                except ValueError:
+                    q = 0.0
+                break
+        if token == "gzip":
+            gzip_q = q
+        else:
+            star_q = q
+    if gzip_q is not None:
+        return gzip_q > 0
+    return star_q is not None and star_q > 0
+
+
+def _static_asset_bytes(asset):
+    """Return (identity_bytes, gzip_bytes) cached by path+mtime+size."""
+    key = None
+    try:
+        st = asset.stat()
+        key = (str(asset), st.st_mtime_ns, st.st_size)
+    except OSError:
+        pass
+    if key is not None:
+        with _STATIC_CACHE_LOCK:
+            cached = _STATIC_CACHE.get(key)
+        if cached is not None:
+            return cached
+    data = asset.read_bytes()
+    entry = (data, gzip.compress(data, compresslevel=6, mtime=0))
+    if key is not None:
+        with _STATIC_CACHE_LOCK:
+            # Drop superseded versions of the same file so the cache is bounded.
+            for old in [k for k in _STATIC_CACHE if k[0] == key[0] and k != key]:
+                _STATIC_CACHE.pop(old, None)
+            _STATIC_CACHE[key] = entry
+    return entry
+
+
 class Handler(BaseHTTPRequestHandler):
     # HTTP/1.1 keepalive: every response below sets Content-Length, so
     # connections can be reused (status polls, page, healthchecks) instead
@@ -2137,9 +2402,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def _json(self, obj, status=200, extra_headers=None):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        headers = dict(extra_headers or {})
+        # Larger JSON payloads (full session/notes responses) are often ~100
+        # KB of Burmese UTF-8; gzip cuts that over mobile connections. Small
+        # status-poll replies stay uncompressed.
+        if len(body) >= _GZIP_MIN_BYTES:
+            if _accepts_gzip(self.headers.get("Accept-Encoding")):
+                body = gzip.compress(body, compresslevel=6, mtime=0)
+                headers["Content-Encoding"] = "gzip"
+            headers.setdefault("Vary", "Accept-Encoding")
         self.send_response(status)
         self._cors()
-        for k, v in (extra_headers or {}).items():
+        for k, v in headers.items():
             self.send_header(k, v)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -2230,7 +2504,9 @@ class Handler(BaseHTTPRequestHandler):
             if not asset.is_file():
                 self._json({"error": "UI not found", "expected": str(asset)}, 404)
                 return
-            data = asset.read_bytes()
+            data, gz = _static_asset_bytes(asset)
+            use_gzip = _accepts_gzip(self.headers.get("Accept-Encoding"))
+            payload = gz if use_gzip else data
             self.send_response(200)
             self.send_header("Cache-Control", cache_control)
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -2244,9 +2520,12 @@ class Handler(BaseHTTPRequestHandler):
                              "connect-src 'self' https: http:; worker-src 'self'; "
                              "manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'")
             self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Vary", "Accept-Encoding")
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
-            self.wfile.write(data)
+            self.wfile.write(payload)
         elif parts and parts[0] == "api" and not self._authorized():
             # Transcripts are personal data: /api/* GETs need the token too.
             self._send_unauthorized()
@@ -2308,10 +2587,19 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "session not found"}, 404)
                 return
             body = notes_md_for(row_to_dict(row)).encode("utf-8")
+            compressible = len(body) >= _GZIP_MIN_BYTES
+            send_gzip = compressible and \
+                _accepts_gzip(self.headers.get("Accept-Encoding"))
+            if send_gzip:
+                body = gzip.compress(body, compresslevel=6, mtime=0)
             self.send_response(200)
             self.send_header("Content-Type", "text/markdown; charset=utf-8")
             self.send_header("Content-Disposition",
                              f'attachment; filename="notes-{parts[2][:8]}.md"')
+            if compressible:
+                self.send_header("Vary", "Accept-Encoding")
+            if send_gzip:
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
