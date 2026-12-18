@@ -107,6 +107,13 @@ locally (using the LLM configured in `.env`) without uploading anything.
 Keep the tab open for the period; the page holds a screen wake lock while
 recording. `lsof -ti :8765 | xargs kill` stops the local server.
 
+The page is also an installable PWA (`manifest.webmanifest`, `sw.js`,
+`icon.svg`) with AudioWorklet capture (`recorder-worklet.js`). Every 6 s
+audio chunk is written to IndexedDB before transcription, so a crash, refresh,
+phone lock or campus-Wi-Fi drop does not lose the lecture: pending chunks and
+the final upload retry automatically when online, and an "Unfinished lecture"
+banner lets you resume or discard the saved session.
+
 ## Local usage (CLI)
 
 ```bash
@@ -224,6 +231,8 @@ Setup from scratch:
 | `API_TOKEN` | strongly recommended | shared secret; the client sends `Authorization: Bearer <token>` (set `ATHAN_API_TOKEN` locally or pass `--api-token`) |
 | `DATABASE_URL` | for Railway | Postgres connection string (on Railway: `${{Postgres.DATABASE_URL}}`). When set, SQLite/`DATA_DIR` is ignored |
 | `ASR_URL` | for Railway transcription | base URL of the ASR service (`asr/Dockerfile`, llama.cpp + Raj GGUF). Without it, `/transcribe` explains that no ASR is configured |
+| `ASR_VAD` / `ASR_VAD_*` | optional, on by default | pure-Python voice activity detection (`server/vad.py`): skips silent audio, splits at speech pauses instead of hard 30 s cuts. `ASR_VAD=0` restores fixed splitting; thresholds tunable (`ASR_VAD_THRESHOLD`, `ASR_VAD_MIN_SILENCE_SEC`, …) |
+| `LOCAL_CLEANUP_URL` | optional | OpenAI-compatible endpoint of a local llama.cpp server running the tiny Gemma-3-270M Burmese cleanup model (`saturngod/gemma-3-270m-burmese-fix-GGUF`). Runs before the big-LLM cleanup with strict timestamp/digit/loop guards and safe fallback (`LOCAL_CLEANUP_MODEL`, `LOCAL_CLEANUP_ONLY=1`, …) |
 | `UI_PATH` | optional | where the web UI lives (defaults to `app/live_test/index.html`; the Docker image sets `/app/ui/index.html`) |
 | `DATA_DIR` | local dev only | where the SQLite fallback `athan.db` lives |
 | `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | optional | AI structuring of notes (any OpenAI-compatible API). This project's preset: OpenRouter free — `LLM_BASE_URL=https://openrouter.ai/api/v1`, `LLM_MODEL=openrouter/free` (or pin e.g. `google/gemma-4-31b-it:free`). Long transcripts are chunked + consolidated. Without a key, a basic extractive fallback is used. Note free endpoints may log prompts |
