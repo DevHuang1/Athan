@@ -1852,6 +1852,20 @@ function setSavePill(state, text) {
     }, 5000);
   }
 }
+// Background Sync: ask the service worker to wake us when the network comes
+// back, so pending chunks/uploads drain even if the tab is in the background.
+// Unsupported browsers (e.g. iOS Safari) keep the online listener + timer.
+let bgSyncRegistered = false;
+function requestBackgroundSync() {
+  if (bgSyncRegistered) return;
+  if (!("serviceWorker" in navigator)) return;
+  if (typeof ServiceWorkerRegistration === "undefined" ||
+      !("sync" in ServiceWorkerRegistration.prototype)) return;
+  bgSyncRegistered = true;
+  navigator.serviceWorker.ready
+    .then((registration) => registration.sync.register("athan-upload-queue"))
+    .catch(() => { bgSyncRegistered = false; });
+}
 async function updateSaveStatus() {
   if (!recDbSupported()) return;
   const [pending, transcribing, sessions] = await Promise.all([
@@ -1864,6 +1878,8 @@ async function updateSaveStatus() {
   const list = sessions || [];
   const uploadWaiting = list.filter((s) => s.uploadState === "pending" || s.uploadState === "sending").length;
   hasUnsavedWork = n > 0 || uploadWaiting > 0;
+  if (hasUnsavedWork) requestBackgroundSync();
+  else bgSyncRegistered = false;
   if (!n && !uploadWaiting) {
     if (saveSeen) setSavePill("ok", "All saved");
     return;
@@ -2888,6 +2904,17 @@ window.addEventListener("online", () => {
   scheduleSaveStatus();
 });
 window.addEventListener("offline", () => { scheduleSaveStatus(); });
+
+// Background Sync woke the service worker: drain the outbox now.
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    if (!event.data || event.data.type !== "athan-sync") return;
+    bgSyncRegistered = false; // let the next status update register again
+    processChunkQueue();
+    retryPendingWork(true);
+    scheduleSaveStatus();
+  });
+}
 
 copyBtn.addEventListener("click", async () => {
   const text = transcriptParts.join("\n").trim();

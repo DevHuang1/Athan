@@ -51,6 +51,16 @@ except ImportError:  # imported as `server.server` with the repo root on sys.pat
     except ImportError:  # vad.py not deployed: fall back to fixed splitting
         vad = None
 
+# Myanmar text normalization / Zawgyi detection (pure stdlib, see
+# burmese_text.py). Missing module means text is stored exactly as received.
+try:
+    import burmese_text
+except ImportError:
+    try:
+        from server import burmese_text
+    except ImportError:
+        burmese_text = None
+
 
 def _load_dotenv():
     """Fill missing env vars from a local .env file (dev convenience).
@@ -474,12 +484,14 @@ def _http_pool_put(scheme, host, port, conn):
         conn.close()
 
 
-def http_json(url, payload=None, headers=None, timeout=120, retries=0):
+def http_json(url, payload=None, headers=None, timeout=120, retries=0, method=None):
     """JSON HTTP call. retries>0 retries on 429/5xx with backoff (for LLM
-    rate limits on long sessions); other errors fail immediately."""
+    rate limits on long sessions); other errors fail immediately. method
+    overrides the verb (default: POST when a payload is given, else GET)."""
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     hdrs = {"Content-Type": "application/json"}
     hdrs.update(headers or {})
+    http_method = method or ("POST" if data is not None else "GET")
     attempt = 0
     stale_retried = False
     redirects = 0
@@ -492,7 +504,6 @@ def http_json(url, payload=None, headers=None, timeout=120, retries=0):
         path = parsed.path or "/"
         if parsed.query:
             path += "?" + parsed.query
-        method = "POST" if data is not None else "GET"
         conn, reused = _http_pool_get(scheme, host, port)
         if conn is None:
             conn_cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
@@ -502,7 +513,7 @@ def http_json(url, payload=None, headers=None, timeout=120, retries=0):
             if conn.sock is not None:
                 conn.sock.settimeout(timeout)
         try:
-            conn.request(method, path, body=data, headers=hdrs)
+            conn.request(http_method, path, body=data, headers=hdrs)
             resp = conn.getresponse()
             body = resp.read()
             status = resp.status
@@ -527,7 +538,7 @@ def http_json(url, payload=None, headers=None, timeout=120, retries=0):
                     hdrs = {k: v for k, v in hdrs.items()
                             if k.lower() not in ("authorization", "x-api-key")}
                 redirects += 1
-                if status in (301, 302, 303) and method == "POST":
+                if status in (301, 302, 303) and http_method == "POST":
                     data = None
                     hdrs = {k: v for k, v in hdrs.items() if k.lower() != "content-type"}
                 continue
@@ -1216,6 +1227,22 @@ def _local_clean_transcript(text, head):
                     "chars_before": len(text), "chars_after": len(result)}
 
 
+def _prepare_myanmar_text(text):
+    """Normalize Myanmar marks and flag Zawgyi-looking text.
+
+    Returns (text, meta) and never fails: without burmese_text (or on an
+    unexpected error) the text is returned unchanged.
+    """
+    if burmese_text is None or not text:
+        return text, {"zawgyi_suspected": False, "changed": False}
+    try:
+        return burmese_text.prepare_text(text)
+    except Exception as e:  # pragma: no cover - defensive
+        print(f"Myanmar text normalization failed ({e}); storing as received",
+              flush=True)
+        return text, {"zawgyi_suspected": False, "changed": False}
+
+
 def clean_transcript(session):
     """Fix ASR errors before structuring (local small model and/or big LLM).
 
@@ -1319,6 +1346,11 @@ def structure_with_cleanup(session):
     t_clean = time.time() - t0
     notes_input = dict(session)
     if clean_text:
+        # The cleanup model may emit out-of-order Myanmar marks (or Zawgyi):
+        # normalize before storing/structuring, and keep the flag visible.
+        clean_text, text_meta = _prepare_myanmar_text(clean_text)
+        if text_meta.get("changed") or text_meta.get("zawgyi_suspected"):
+            clean_meta["myanmar_text"] = text_meta
         notes_input["transcript_text"] = clean_text
     structured = llm_structure(notes_input) or fallback_structure(notes_input)
     structured["transcript_cleanup"] = clean_meta
@@ -1330,6 +1362,17 @@ def structure_with_cleanup(session):
 
 
 # ------------------------------------------------------------------- delivery
+# Notion limits: 100 children per create/append request, ~3 requests/second,
+# and huge pages get slow, so delivery is capped at 400 blocks per session.
+_NOTION_MAX_CHILDREN = 100
+_NOTION_APPEND_DELAY = 0.4
+_NOTION_MAX_BLOCKS = 400
+
+
+def _notion_headers(token):
+    return {"Authorization": f"Bearer {token}", "Notion-Version": "2022-06-28"}
+
+
 def _notion_blocks(structured, session):
     def para(text):
         return {"object": "block", "type": "paragraph",
@@ -1342,7 +1385,7 @@ def _notion_blocks(structured, session):
     def bullets(items):
         return [{"object": "block", "type": "bulleted_list_item",
                  "bulleted_list_item": {"rich_text": [{"type": "text",
-                    "text": {"content": str(x)[:2000]}}]}} for x in items[:15]]
+                    "text": {"content": str(x)[:2000]}}]}} for x in list(items)[:15]]
 
     blocks = []
     if structured.get("summary"):
@@ -1367,8 +1410,9 @@ def _notion_page_payload(session, structured, parent):
     return {
         "parent": {"type": "page_id", "page_id": parent},
         "properties": {"title": [{"text": {"content": (structured.get("title") or session.get("title") or "Class notes")[:2000]}}]},
-        # Notion rejects >100 children per create; cap defensively.
-        "children": _notion_blocks(structured, session)[:100],
+        # Notion rejects >100 children per create; the REST path appends the
+        # rest afterwards (see create_notion_page), the MCP path sends this.
+        "children": _notion_blocks(structured, session)[:_NOTION_MAX_CHILDREN],
     }
 
 
@@ -1460,9 +1504,33 @@ def create_notion_page(session, structured):
             print(f"Notion MCP failed ({e}); falling back to REST API", flush=True)
     payload = _notion_page_payload(session, structured, parent)
     base = (os.environ.get("NOTION_API_BASE") or "https://api.notion.com/v1").rstrip("/")
-    resp = http_json(f"{base}/pages", payload, {
-        "Authorization": f"Bearer {token}", "Notion-Version": "2022-06-28"})
-    return {"status": "ok", "via": "rest", "id": resp.get("id"), "url": resp.get("url")}
+    headers = _notion_headers(token)
+    resp = http_json(f"{base}/pages", payload, headers)
+    result = {"status": "ok", "via": "rest", "id": resp.get("id"),
+              "url": resp.get("url"), "appended_blocks": 0}
+    # The create call accepts at most 100 children; append what did not fit so
+    # the transcript excerpt and later sections are not silently truncated.
+    page_id = resp.get("id")
+    remaining = _notion_blocks(structured, session)[
+        len(payload["children"]):_NOTION_MAX_BLOCKS]
+    if not page_id or not remaining:
+        return result
+    for start in range(0, len(remaining), _NOTION_MAX_CHILDREN):
+        batch = remaining[start:start + _NOTION_MAX_CHILDREN]
+        if start:
+            time.sleep(_NOTION_APPEND_DELAY)  # stay under Notion's ~3 req/s
+        try:
+            http_json(f"{base}/blocks/{page_id}/children", {"children": batch},
+                      headers, method="PATCH")
+        except Exception as e:
+            # The page already exists: report the partial append instead of
+            # losing the whole delivery.
+            result["append_error"] = str(e)
+            print(f"Notion append failed after {result['appended_blocks']} blocks: {e}",
+                  flush=True)
+            break
+        result["appended_blocks"] += len(batch)
+    return result
 
 
 def telegram_base():
@@ -2729,10 +2797,18 @@ class Handler(BaseHTTPRequestHandler):
             sid = uuid.uuid4().hex
             t = now_iso()
             client_sid = (payload.get("client_session_id") or "").strip() or None
+            # Canonical Myanmar mark order before dedupe/storage; Zawgyi is
+            # flagged (never silently converted) and reported to the client.
+            transcript_text, text_meta = _prepare_myanmar_text(
+                payload.get("transcript_text") or "")
+            if text_meta.get("zawgyi_suspected"):
+                print(f"[{sid[:8]}] warning: Zawgyi-looking transcript "
+                      f"(converted_with={text_meta.get('converted_with', 'none')})",
+                      flush=True)
             fingerprint = hashlib.sha256(
                 ((payload.get("started_at") or "") + "\n" +
-                 (payload.get("transcript_text") or "")).encode("utf-8")
-            ).hexdigest() if (payload.get("transcript_text") or "").strip() else None
+                 transcript_text).encode("utf-8")
+            ).hexdigest() if transcript_text.strip() else None
             conn = db()
             try:
                 existing = None
@@ -2755,7 +2831,7 @@ class Handler(BaseHTTPRequestHandler):
                     "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (sid, payload.get("title", ""), payload.get("subject", ""),
                      payload.get("class_group", ""), payload.get("started_at", ""),
-                     payload.get("duration_sec", 0), payload.get("transcript_text", ""),
+                     payload.get("duration_sec", 0), transcript_text,
                      json.dumps(payload.get("segments") or [], ensure_ascii=False),
                      "received", t, t, client_sid, fingerprint,
                      (payload.get("recorder") or "").strip()[:200],
@@ -2764,7 +2840,8 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
             threading.Thread(target=process_session, args=(sid,), daemon=True).start()
-            self._json({"id": sid, "status": "processing"}, 202)
+            self._json({"id": sid, "status": "processing",
+                        "zawgyi_suspected": bool(text_meta.get("zawgyi_suspected"))}, 202)
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "process":
             conn = db()
             try:
