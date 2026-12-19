@@ -2287,6 +2287,43 @@ def _finish_session(session_id, structured, notion, delivery, errors):
           f"notion={notion.get('status')} telegram={delivery['telegram'].get('status')}", flush=True)
 
 
+# ------------------------------------------------------------- lecture chat
+# Retrieval + grounded answering lives in lecture_chat.py (pure stdlib, no
+# server deps) so it is testable on its own.
+try:
+    import lecture_chat
+except ImportError:  # imported as `server.server` with the repo root on sys.path
+    from server import lecture_chat
+
+CHAT_SESSION_LIMIT = 50
+
+
+def _chat_sessions(session_id=None):
+    """Full session rows for chat: one session, or the last 50 recorded."""
+    conn = db()
+    try:
+        if session_id:
+            rows = conn.execute("SELECT * FROM sessions WHERE id=?",
+                                (session_id,)).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM sessions ORDER BY created_at DESC LIMIT ?",
+                (CHAT_SESSION_LIMIT,)).fetchall()
+    finally:
+        conn.close()
+    return [row_to_dict(row) for row in rows]
+
+
+def _chat_llm():
+    """The configured LLM as llm(system, user), or None for extractive answers."""
+    api_key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    if not api_key:
+        return None
+    base = (os.environ.get("LLM_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
+    model = os.environ.get("LLM_MODEL") or "gpt-4o-mini"
+    return lambda system, user: _llm_text(system, user, api_key, base, model)
+
+
 # --------------------------------------------------------------------- routes
 # Simple in-process rate limiting (per client IP, fixed window). Defence in
 # depth against password guessing and abuse of the expensive AI/ASR
@@ -2652,6 +2689,47 @@ class Handler(BaseHTTPRequestHandler):
             structured["cleaned_text"] = ""
         self._json(structured)
 
+    def _handle_chat(self):
+        """Answer a question over stored sessions (BM25 hits + grounded LLM)."""
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 1024 * 1024:
+            self.close_connection = True  # body unread; see _send_unauthorized
+            self._json({"error": f"bad payload size: {length}"}, 400,
+                       {"Connection": "close"})
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            self._json({"error": "invalid JSON"}, 400)
+            return
+        if not isinstance(payload, dict):
+            self._json({"error": "invalid JSON"}, 400)
+            return
+        question = str(payload.get("question") or "").strip()
+        if not question:
+            self._json({"error": "question is required"}, 400)
+            return
+        session_id = str(payload.get("session_id") or "").strip()
+        try:
+            limit = int(payload.get("limit") or 6)
+        except (TypeError, ValueError):
+            limit = 6
+        limit = max(1, min(20, limit))
+        sessions = _chat_sessions(session_id or None)
+        if session_id and not sessions:
+            self._json({"error": "session not found"}, 404)
+            return
+        try:
+            hits = lecture_chat.search(question, sessions, limit=limit)
+            # No LLM key -> answer() returns the extractive fallback; an LLM
+            # failure is caught there too and reported in result["error"].
+            result = lecture_chat.answer(question, hits, llm=_chat_llm())
+        except Exception as e:
+            self._json({"error": f"chat failed: {e}"}, 500)
+            return
+        result["hits"] = hits
+        self._json(result)
+
     def _handle_telegram_update(self):
         """Telegram webhook: authenticated by Telegram's secret header, not
         API_TOKEN (Telegram cannot send our bearer token)."""
@@ -2694,6 +2772,11 @@ class Handler(BaseHTTPRequestHandler):
             if self._limited("structure", 60, 60) or not self._require_auth():
                 return
             self._handle_structure()
+            return
+        if self.path == "/api/chat":
+            if self._limited("chat", 30, 60) or not self._require_auth():
+                return
+            self._handle_chat()
             return
         if not self._require_auth():
             return
