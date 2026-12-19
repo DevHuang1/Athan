@@ -1,11 +1,19 @@
-"""Transcribe a session's WAV segments (or a single WAV file) with local Raj MLX."""
+"""Transcribe a session's WAV segments (or a single WAV file) with local Raj MLX.
+
+Optional speaker diarization (see app/diarize.py) is off by default: set
+ATHAN_DIARIZE=1, HF_TOKEN and install pyannote.audio to label each segment
+with its dominant speaker.
+"""
 import json
 import os
 import sys
+import tempfile
 import time
+import wave
 from datetime import datetime
 from pathlib import Path
 
+from . import diarize
 from .capture import wav_duration_sec
 
 # The pure-Python VAD lives next to the server code (no numpy needed there).
@@ -50,6 +58,53 @@ def collect_session_files(session_dir: Path):
     return sorted(session_dir.glob("*.wav"))
 
 
+def _combined_wav(files, dest: Path):
+    """Concatenate WAV files into dest; None when their formats differ."""
+    params = None
+    frames = []
+    for f in files:
+        with wave.open(str(f), "rb") as w:
+            fmt = (w.getnchannels(), w.getsampwidth(), w.getframerate())
+            if params is None:
+                params = fmt
+            elif fmt != params:
+                return None
+            frames.append(w.readframes(w.getnframes()))
+    if params is None:
+        return None
+    with wave.open(str(dest), "wb") as out:
+        out.setnchannels(params[0])
+        out.setsampwidth(params[1])
+        out.setframerate(params[2])
+        for frame in frames:
+            out.writeframes(frame)
+    return dest
+
+
+def _session_turns(files):
+    """Diarize the whole session once (concatenated), or file by file.
+
+    Returns [{start, end, speaker}] in seconds from the session start, or
+    None when there is nothing to diarize. Raises on diarization errors.
+    """
+    if not files:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        combined = _combined_wav(files, Path(tmp) / "session.wav")
+        if combined is not None:
+            return diarize.diarize_file(combined)
+    # Mixed formats: diarize each file and shift its turns by its offset.
+    turns = []
+    offset = 0.0
+    for f in files:
+        for t in diarize.diarize_file(f):
+            turns.append({"start": round(t["start"] + offset, 2),
+                          "end": round(t["end"] + offset, 2),
+                          "speaker": t["speaker"]})
+        offset += wav_duration_sec(f)
+    return turns
+
+
 def transcribe_files(model_dir: Path, files, out_dir: Path) -> dict:
     from mlx_qwen3_asr import Session
 
@@ -62,9 +117,9 @@ def transcribe_files(model_dir: Path, files, out_dir: Path) -> dict:
     vad = _load_vad() if _vad_enabled() else None
     if vad is None:
         print("VAD unavailable/disabled; transcribing every file.", flush=True)
+    diarize_on = diarize.available()
 
     segments = []
-    lines = []
     offset = 0.0
     skipped_silent = 0
     skipped_silence_sec = 0.0
@@ -108,10 +163,29 @@ def transcribe_files(model_dir: Path, files, out_dir: Path) -> dict:
             "transcribe_seconds": round(time.time() - t1, 2),
         }
         segments.append(seg)
-        if text:
-            lines.append(f"[{fmt_ts(offset)}] {text}")
         print(f"  [{fmt_ts(offset)}] {f.name}: {text[:80]}", flush=True)
         offset += dur
+
+    diarization = None
+    if diarize_on:
+        try:
+            turns = _session_turns(files)
+            if turns is not None:
+                segments = diarize.assign_speakers(segments, turns)
+                speakers = sorted({s["speaker"] for s in segments if s.get("speaker")})
+                diarization = {"model": diarize.model_id(), "speakers": speakers}
+                print(f"  Diarization: {len(turns)} turn(s), "
+                      f"{len(speakers)} speaker(s) {speakers}", flush=True)
+        except Exception as e:  # optional feature: never lose the transcript
+            print(f"  Diarization failed ({e}); continuing without speakers",
+                  flush=True)
+    lines = []
+    for seg in segments:
+        if not seg["text"]:
+            continue
+        speaker = seg.get("speaker")
+        prefix = f"({speaker}) " if speaker else ""
+        lines.append(f"[{fmt_ts(seg['start_sec'])}] {prefix}{seg['text']}")
 
     payload = {
         "model": str(model_dir),
@@ -123,6 +197,8 @@ def transcribe_files(model_dir: Path, files, out_dir: Path) -> dict:
         "skipped_silent_files": skipped_silent,
         "skipped_silence_sec": round(skipped_silence_sec, 2),
     }
+    if diarization is not None:
+        payload["diarization"] = diarization
     (out_dir / "transcript.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     (out_dir / "transcript.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
