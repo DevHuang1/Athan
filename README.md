@@ -31,10 +31,16 @@ Athan/
 ├── app/
 │   ├── main.py              # CLI: record / transcribe / upload
 │   ├── capture.py           # microphone recording → chunked WAVs
-│   ├── transcribe.py        # Raj MLX transcription
+│   ├── transcribe.py        # Raj MLX transcription (+ optional diarization)
+│   ├── diarize.py           # optional pyannote speaker labels (Mac only)
 │   ├── client.py            # upload transcript to the server
-│   └── live_test/           # browser live-test app (mic → transcript)
+│   └── live_test/           # browser app (mic → transcript → notes; PWA)
 ├── server/                  # Railway-ready server (Dockerfile included)
+│   ├── vad.py               # pure-stdlib VAD + speech-aware chunking
+│   ├── lecture_chat.py      # BM25 retrieval for "ask your lectures"
+│   ├── study.py             # quiz / flashcards / mind map / Anki export
+│   └── burmese_text.py      # Myanmar normalization + Zawgyi detection
+├── eval/benchmark_asr.py    # ASR comparison: CER / WER / RTF / hallucination rate
 ├── samples/promo-16k.wav    # short Burmese+English test clip
 ├── data/sessions/           # your recordings + transcripts (local only)
 ├── setup.sh                 # one-time environment setup
@@ -111,8 +117,34 @@ The page is also an installable PWA (`manifest.webmanifest`, `sw.js`,
 `icon.svg`) with AudioWorklet capture (`recorder-worklet.js`). Every 6 s
 audio chunk is written to IndexedDB before transcription, so a crash, refresh,
 phone lock or campus-Wi-Fi drop does not lose the lecture: pending chunks and
-the final upload retry automatically when online, and an "Unfinished lecture"
-banner lets you resume or discard the saved session.
+the final upload retry automatically when online (and via Background Sync in
+the service worker where the browser supports it), and an "Unfinished
+lecture" banner lets you resume or discard the saved session.
+
+After notes exist, the same page offers a **study pack** (interactive quiz,
+flip flashcards, mind-map tree, Anki CSV/`.apkg` and mind-map downloads, and
+sending the next quiz poll to the Telegram group), **"ask your lectures"**
+chat with citation chips that jump back to `[MM:SS]` transcript lines, a
+"listen to notes" button (when `TTS_URL` is configured) and whiteboard-photo
+OCR (when `OCR_URL` is configured).
+
+## Evaluating ASR models
+
+`eval/benchmark_asr.py` compares models honestly on Burmese audio (CER with
+Myanmar-aware units, WER, real-time factor and hallucination rate on silence
+clips) and appends labelled runs to one Markdown table:
+
+```bash
+# local MLX Raj on a folder of clip.wav + clip.txt pairs
+.venv/bin/python -m eval.benchmark_asr --audio-dir data/eval/clips --label Raj-1.7B-MLX
+# the Railway llama.cpp ASR
+python -m eval.benchmark_asr --manifest eval.jsonl --backend http \
+  --asr-url http://127.0.0.1:8080 --label Raj-1.7B-GGUF --out results.md
+# FLEURS Burmese (needs the optional datasets/huggingface_hub packages)
+python -m eval.benchmark_asr --fleurs my_mm --limit 50 --out results.md
+```
+
+See `eval/README.md` for the manifest format and metric definitions.
 
 ## Local usage (CLI)
 
@@ -178,20 +210,31 @@ Postgres). Endpoints:
 | `GET /api/sessions` | list stored sessions |
 | `GET /api/sessions/{id}` | full session incl. structured notes + delivery status |
 | `POST /api/sessions/{id}/process` | re-run cleanup + structuring/delivery |
-| `POST /api/telegram/update` | Telegram webhook: bot updates (join greeting, `/history`, `/notes`, …); verified by `X-Telegram-Bot-Api-Secret-Token`, not `API_TOKEN` |
+| `POST /api/chat` | ask across stored lectures (`{question, session_id?, limit?}`) → grounded `{answer, citations, declined, hits}` (BM25 retrieval; decline when unsupported) |
+| `GET /api/sessions/{id}/study` | generated study pack: `{quiz, flashcards, mindmap}` (deterministic per notes) |
+| `GET /api/sessions/{id}/mindmap` | mind map as Mermaid Markdown |
+| `GET /api/sessions/{id}/anki` | flashcards as Anki CSV (`.apkg` with `?format=apkg` when the optional `genanki` is installed) |
+| `POST /api/sessions/{id}/quiz` | send the next quiz item to the classroom Telegram group as a native quiz poll |
+| `POST /api/tts` | proxy to `TTS_URL` (OpenAI-compatible) for audio study summaries; `503` when unconfigured |
+| `POST /api/ocr` | proxy to `OCR_URL` for whiteboard/textbook photos; `503` when unconfigured |
+| `POST /api/telegram/update` | Telegram webhook: bot updates (join greeting, `/history`, `/notes`, quiz buttons, …); verified by `X-Telegram-Bot-Api-Secret-Token`, not `API_TOKEN` |
 | `GET /api/telegram/webhook` | current Telegram webhook registration (`getWebhookInfo`) |
 | `POST /api/telegram/webhook` | (re)register the webhook (auto-registered on Railway at startup) |
 
-Processing pipeline per session: **transcript clean-up** (LLM fixes ASR
+Processing pipeline per session: **Burmese text normalization** (canonical
+Myanmar mark order; Zawgyi input is detected and flagged, converted only when
+a `zg2uni` binary is on PATH) → **transcript clean-up** (LLM fixes ASR
 errors — misheard words, split Burmese syllables — while preserving
 `[MM:SS]` timestamps; original is always kept, disable with
-`TRANSCRIPT_CLEANUP=0`) → LLM structuring — the notes **adapt to the
-subject** (the AI picks section headings such as Formulas/Code/Timeline/
-Grammar patterns that fit the lesson) and a ready-to-share **Markdown**
+`TRANSCRIPT_CLEANUP=0`; an optional local Gemma 270M path can run first) → LLM
+structuring — the notes **adapt to the subject** (the AI picks section
+headings such as Formulas/Code/Timeline/Grammar patterns that fit the lesson),
+items keep their `[MM:SS]` source markers (a Timestamps section is added to
+the Markdown and Notion page) and a ready-to-share **Markdown**
 version is attached to every result (the UI can download `.md` or print to
 PDF) (long transcripts are chunked and consolidated; extractive fallback if
-no LLM key) → Notion page →
-Telegram message → optional agent webhook. Every external step is skipped
+no LLM key) → Notion page (blocks past the 100-child create limit are
+appended in batches) → Telegram message → optional agent webhook. Every external step is skipped
 gracefully when its env vars are unset, and per-step status is recorded on
 the session. Re-uploads of the same session are deduplicated (no duplicate
 Notion pages or Telegram messages). All `/api/*` endpoints require the
@@ -237,6 +280,12 @@ Setup from scratch:
 | `ASR_CONCURRENCY` | optional | parallel ASR pieces for long uploads (default 4, matching the ASR service's 4 llama.cpp slots); set 2 on a memory-tight container |
 | `ASR_URL` | for Railway transcription | base URL of the ASR service (`asr/Dockerfile`, llama.cpp + Raj GGUF). Without it, `/transcribe` explains that no ASR is configured |
 | `ASR_VAD` / `ASR_VAD_*` | optional, on by default | pure-Python voice activity detection (`server/vad.py`): skips silent audio, splits at speech pauses instead of hard 30 s cuts. `ASR_VAD=0` restores fixed splitting; thresholds tunable (`ASR_VAD_THRESHOLD`, `ASR_VAD_MIN_SILENCE_SEC`, …) |
+| `ASR_REPEAT_FILTER` | optional, on by default | collapse repeated / near-duplicate ASR sentences and boilerplate loops (the classic hallucination failure); `0` disables |
+| `ASR_THREADS_BATCH` / `ASR_BATCH_SIZE` / `ASR_UBATCH_SIZE` | optional (ASR service) | llama.cpp CPU knobs appended to `llama-server` only when set (batch-processing threads, logical/physical batch size). Defaults are unchanged; benchmark one at a time |
+| `TTS_URL` / `TTS_MODEL` / `TTS_VOICE` | optional | OpenAI-compatible TTS endpoint for the "Listen to notes" button (e.g. a local Howard/llama.cpp server). Unset → the endpoint returns 503 and the UI hides the button |
+| `OCR_URL` | optional | OCR endpoint for whiteboard/textbook photos (`{image_base64}` in, JSON out). Unset → 503 and hidden button |
+| `ATHAN_DIARIZE`, `HF_TOKEN`, `DIARIZE_MODEL` | optional (Mac only) | speaker labels in local transcripts via pyannote (`pip install pyannote.audio`, ffmpeg, accepted model licence). Off unless `ATHAN_DIARIZE=1` |
+| `GENANKI` | optional | `pip install genanki` enables binary `.apkg` Anki export; otherwise flashcards download as CSV |
 | `LOCAL_CLEANUP_URL` | optional | OpenAI-compatible endpoint of a local llama.cpp server running the tiny Gemma-3-270M Burmese cleanup model (`saturngod/gemma-3-270m-burmese-fix-GGUF`). Runs before the big-LLM cleanup with strict timestamp/digit/loop guards and safe fallback (`LOCAL_CLEANUP_MODEL`, `LOCAL_CLEANUP_ONLY=1`, …) |
 | `UI_PATH` | optional | where the web UI lives (defaults to `app/live_test/index.html`; the Docker image sets `/app/ui/index.html`) |
 | `DATA_DIR` | local dev only | where the SQLite fallback `athan.db` lives |
