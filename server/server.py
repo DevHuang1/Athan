@@ -51,6 +51,16 @@ except ImportError:  # imported as `server.server` with the repo root on sys.pat
     except ImportError:  # vad.py not deployed: fall back to fixed splitting
         vad = None
 
+# Study pack (quiz/flashcards/mindmap/Anki): pure stdlib, same dual import as
+# vad. Missing study.py only disables the study endpoints, never the server.
+try:
+    import study
+except ImportError:
+    try:
+        from server import study
+    except ImportError:
+        study = None
+
 
 def _load_dotenv():
     """Fill missing env vars from a local .env file (dev convenience).
@@ -552,6 +562,28 @@ def http_json(url, payload=None, headers=None, timeout=120, retries=0):
             attempt += 1
             continue
         raise RuntimeError(f"HTTP {status} from {_scrub_secrets(url)}: {_scrub_secrets(text[:500])}")
+
+
+def http_bytes(url, payload=None, headers=None, timeout=120):
+    """Raw HTTP call returning (body, content_type) for binary responses.
+
+    Used by the TTS proxy: an OpenAI-compatible /v1/audio/speech answers with
+    audio bytes, which http_json() cannot parse. Errors raise RuntimeError
+    with the same scrubbed detail as http_json.
+    """
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    hdrs = {"Content-Type": "application/json"}
+    hdrs.update(headers or {})
+    req = urllib.request.Request(url, data=data, headers=hdrs,
+                                 method="POST" if data is not None else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read(), resp.headers.get("Content-Type") or "application/octet-stream"
+    except urllib.error.HTTPError as e:
+        text = e.read().decode("utf-8", "replace")
+        raise RuntimeError(f"HTTP {e.code} from {_scrub_secrets(url)}: {_scrub_secrets(text[:500])}")
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"cannot reach {_scrub_secrets(url)}: {e.reason}")
 
 
 # ---------------------------------------------------------------- structuring
@@ -1635,6 +1667,8 @@ def send_telegram(session, structured, notion_url):
                "reply_markup": {"inline_keyboard": [[
                    {"text": _btn_text,
                     "callback_data": f"notes:{session['id'][:16]}"},
+                   {"text": "🧠 Quiz",
+                    "callback_data": f"quiz:{session['id'][:16]}"},
                    {"text": "📚 History", "callback_data": "hist"},
                ]]}}
     resp = http_json(f"{telegram_base()}/bot{token}/sendMessage", payload)
@@ -1962,6 +1996,90 @@ def telegram_handle_command(chat, text):
         telegram_send_message(chat_id, "Unknown command. /help lists what I can do.")
 
 
+def _tg_poll_text(value, limit):
+    """One poll field: whitespace collapsed and cut to Telegram's limit."""
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit - 1].rstrip() + "…"
+
+
+def quiz_poll_payload(chat_id, item):
+    """Telegram sendPoll payload for one quiz item (quiz poll, one answer).
+
+    Telegram limits: question <= 300 chars, each option <= 100, explanation
+    <= 200. Options keep their order, so correct_option_id stays valid even
+    when long options are truncated (duplicates get a numeric suffix).
+    """
+    question = _tg_poll_text(item.get("question"), 300) or "Quiz"
+    try:
+        correct = int(item.get("correct_index"))
+    except (TypeError, ValueError):
+        correct = 0
+    options = []
+    for i, raw in enumerate(item.get("options") or []):
+        text = _tg_poll_text(raw, 100) or f"Option {i + 1}"
+        base, n = text, 2
+        while text in options:
+            suffix = f" ({n})"
+            text = base[:100 - len(suffix)] + suffix
+            n += 1
+        options.append(text)
+    if len(options) < 2:
+        raise RuntimeError("quiz item has fewer than 2 options")
+    if not 0 <= correct < len(options):
+        correct = 0
+    payload = {"chat_id": chat_id, "question": question, "options": options,
+               "type": "quiz", "correct_option_id": correct,
+               "is_anonymous": True}
+    explanation = _tg_poll_text(item.get("explanation"), 200)
+    if explanation:
+        payload["explanation"] = explanation
+    return payload
+
+
+def send_quiz_poll(chat_id, structured, session_id):
+    """Send the next quiz item of a session as a Telegram quiz poll.
+
+    The index cycles per session in the settings table, so tapping Quiz
+    repeatedly walks through the quiz instead of repeating item one.
+    """
+    items = make_quiz_items(structured)
+    if not items:
+        raise RuntimeError("no quiz items for this session")
+    key = f"quiz_index:{session_id}"
+    try:
+        current = int(get_setting(key) or 0)
+    except (TypeError, ValueError):
+        current = 0
+    index = current % len(items)
+    telegram_api("sendPoll", quiz_poll_payload(chat_id, items[index]))
+    set_setting(key, str((index + 1) % len(items)))
+    return {"question_index": index, "total": len(items)}
+
+
+def make_quiz_items(structured):
+    """Quiz items for a session's structured notes (empty when study.py is
+    missing or the notes have nothing quiz-able)."""
+    if study is None:
+        return []
+    return study.make_quiz(_structured_notes(structured))
+
+
+def _structured_notes(value):
+    """The notes dict from a stored structured field (tolerates old rows that
+    hold a raw JSON string or None)."""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+        except Exception:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
 def telegram_handle_callback(cb):
     """Button taps on inline menus (callback_query updates)."""
     chat = (cb.get("message") or {}).get("chat") or {}
@@ -1985,6 +2103,36 @@ def telegram_handle_callback(cb):
             telegram_send_notes(chat_id, [data[len("notes:"):]])
         else:
             telegram_send_message(chat_id, "⛔ Notes are only available in the classroom group.")
+    elif data.startswith("quiz:"):
+        if not _tg_allowed_chat(chat_id):
+            telegram_send_message(chat_id, "⛔ Notes are only available in the classroom group.")
+            return
+        prefix = re.sub(r"[^0-9a-fA-F]", "", data[len("quiz:"):]).lower()
+        rows, row = [], None
+        conn = db()
+        try:
+            if prefix:
+                rows = conn.execute(
+                    "SELECT id FROM sessions WHERE lower(id) LIKE ? "
+                    "ORDER BY created_at DESC LIMIT 2", (prefix + "%",)).fetchall()
+                if len(rows) == 1:
+                    row = conn.execute("SELECT * FROM sessions WHERE id=?",
+                                       (rows[0]["id"],)).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            telegram_send_message(
+                chat_id,
+                "Session not found for this quiz button." if not rows or len(rows) == 1
+                else "Ambiguous session id; open the notes and try again.")
+        else:
+            session = row_to_dict(row)
+            try:
+                send_quiz_poll(chat_id, session.get("structured"),
+                               session["id"])
+            except Exception as e:
+                telegram_send_message(
+                    chat_id, f"Quiz failed: {html_mod.escape(str(e)[:200])}")
     elif data:
         telegram_send_message(chat_id, "Unknown button. Send /help for options.")
 
@@ -2479,6 +2627,8 @@ class Handler(BaseHTTPRequestHandler):
                         "notion": bool(os.environ.get("NOTION_TOKEN")),
                         "telegram": bool(os.environ.get("TELEGRAM_BOT_TOKEN")),
                         "asr": bool(os.environ.get("ASR_URL")),
+                        "tts": bool(os.environ.get("TTS_URL")),
+                        "ocr": bool(os.environ.get("OCR_URL")),
                         "auth_required": bool(os.environ.get("API_TOKEN"))})
         elif self.path.split("?", 1)[0] in (
                 "/", "/index.html", "/manifest.webmanifest", "/sw.js",
@@ -2607,6 +2757,62 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and \
+                parts[3].split("?", 1)[0] in ("study", "mindmap", "anki"):
+            # Study pack for one session: JSON pack, Mermaid mind map, or the
+            # Anki export (CSV by default, .apkg with genanki + ?format=apkg).
+            kind = parts[3].split("?", 1)[0]
+            sid = parts[2]
+            conn = db()
+            try:
+                row = conn.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
+            finally:
+                conn.close()
+            if row is None:
+                self._json({"error": "session not found"}, 404)
+                return
+            if study is None:
+                self._json({"error": "study module not available"}, 503)
+                return
+            session = row_to_dict(row)
+            structured = _structured_notes(session.get("structured"))
+            title = str(structured.get("title") or session.get("title")
+                        or "Class notes")
+            if kind == "study":
+                pack = study.make_study_pack(structured)
+                self._json({"session_id": sid, "title": title, **pack})
+                return
+            if kind == "mindmap":
+                body = study.make_mindmap(structured).encode("utf-8")
+                content_type = "text/markdown; charset=utf-8"
+                filename = f"mindmap-{sid[:8]}.md"
+            else:
+                cards = study.make_flashcards(structured)
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                fmt = (query.get("format") or [""])[0].strip().lower()
+                accept = (self.headers.get("Accept") or "").lower()
+                want_apkg = fmt == "apkg" or "apkg" in accept or \
+                    "application/zip" in accept
+                body = None
+                if want_apkg:
+                    try:
+                        body = study.build_apkg(cards, f"{title} (Athan)")
+                        content_type = "application/octet-stream"
+                        filename = f"flashcards-{sid[:8]}.apkg"
+                    except RuntimeError:
+                        body = None  # genanki not installed -> CSV fallback
+                if body is None:
+                    body = study.cards_to_anki_csv(cards).encode("utf-8")
+                    content_type = "text/csv; charset=utf-8"
+                    filename = f"flashcards-{sid[:8]}.csv"
+            self.send_response(200)
+            self._cors()
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Disposition",
+                             f'attachment; filename="{filename}"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         else:
             self._json({"error": "not found"}, 404)
 
@@ -2725,6 +2931,77 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(telegram_send_test())
             except Exception as e:
                 self._json({"error": str(e)}, 502)
+        elif self.path == "/api/tts":
+            # Optional TTS proxy: OpenAI-compatible /v1/audio/speech upstream.
+            if self._limited("tts", 30, 60):
+                return
+            url = (os.environ.get("TTS_URL") or "").strip()
+            if not url:
+                self._json({"error": "TTS not configured"}, 503)
+                return
+            text = str(payload.get("text") or "").strip()
+            if not text:
+                self._json({"error": "text is required"}, 400)
+                return
+            tts_payload = {
+                "model": os.environ.get("TTS_MODEL") or "tts-1",
+                "input": text[:4000],
+                "voice": str(payload.get("voice")
+                             or os.environ.get("TTS_VOICE") or "alloy"),
+            }
+            try:
+                audio, content_type = http_bytes(url, tts_payload, timeout=120)
+            except Exception as e:
+                self._json({"error": str(e)}, 502)
+                return
+            self.send_response(200)
+            self._cors()
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(audio)))
+            self.end_headers()
+            self.wfile.write(audio)
+        elif self.path == "/api/ocr":
+            # Optional OCR proxy: JSON in, the OCR service's JSON out.
+            if self._limited("ocr", 30, 60):
+                return
+            url = (os.environ.get("OCR_URL") or "").strip()
+            if not url:
+                self._json({"error": "OCR not configured"}, 503)
+                return
+            if not payload.get("image_base64"):
+                self._json({"error": "image_base64 is required"}, 400)
+                return
+            try:
+                self._json(http_json(url, payload, timeout=120))
+            except Exception as e:
+                self._json({"error": str(e)}, 502)
+        elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "quiz":
+            # Send the next quiz item (cycling) as a Telegram quiz poll.
+            if self._limited("quiz", 30, 60):
+                return
+            conn = db()
+            try:
+                row = conn.execute("SELECT * FROM sessions WHERE id=?", (parts[2],)).fetchone()
+            finally:
+                conn.close()
+            if row is None:
+                self._json({"error": "session not found"}, 404)
+                return
+            session = row_to_dict(row)
+            chat_id = str(payload.get("chat_id")
+                          or telegram_chat_id(session) or "").strip()
+            if not chat_id:
+                self._json({"error": "chat_id is required "
+                                     "(no Telegram chat configured)"}, 400)
+                return
+            try:
+                sent = send_quiz_poll(chat_id, session.get("structured"),
+                                      session["id"])
+            except Exception as e:
+                self._json({"error": str(e)}, 502)
+                return
+            self._json({"ok": True, "question_index": sent["question_index"],
+                        "total": sent["total"]})
         elif self.path == "/api/sessions":
             sid = uuid.uuid4().hex
             t = now_iso()
