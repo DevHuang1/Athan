@@ -6,9 +6,10 @@ only, and `audioop` was removed in Python 3.13, so everything here uses
 
 The detector is an adaptive-energy VAD:
 
-  * split the PCM into ~25 ms frames and compute each frame's RMS level on a
-    decimated subset of samples (speech energy sits below ~2 kHz, so ~4 kHz
-    analysis is plenty and keeps a 1-hour file fast in pure Python),
+  * split the PCM into ~32 ms frames (512 samples at 16 kHz, the window
+    Silero VAD documents for 16 kHz input) and compute each frame's RMS level
+    on a decimated subset of samples (speech energy sits below ~2 kHz, so
+    ~4 kHz analysis is plenty and keeps a 1-hour file fast in pure Python),
   * estimate the noise floor as a low percentile of frame energies,
   * mark frames above ``max(noise * ratio, absolute floor)`` as speech (the
     threshold is capped relative to the loud level so speech-dominant clips
@@ -22,15 +23,32 @@ drops speech: the concatenated pieces cover every kept sample exactly once.
 Knobs (arguments or environment, arguments win):
 
   ASR_VAD=0                    disable (callers check :func:`vad_enabled`)
-  ASR_VAD_FRAME_MS=25          analysis frame length
+  ASR_VAD_FRAME_MS=32         analysis frame length (32 ms = 512 samples @16k)
   ASR_VAD_NOISE_PERCENTILE=10  percentile used as the noise floor
   ASR_VAD_THRESHOLD=3.0        speech must be this many times the noise floor
   ASR_VAD_ABS_FLOOR=40         minimum speech RMS (16-bit scale)
-  ASR_VAD_MIN_SILENCE_SEC=0.35 pauses shorter than this are bridged
-  ASR_VAD_MIN_SPEECH_SEC=0.10 blips shorter than this are dropped
-  ASR_VAD_PAD_SEC=0.20        silence kept around speech when trimming
+  ASR_VAD_MIN_SILENCE_SEC=0.25 pauses shorter than this are bridged
+  ASR_VAD_MIN_SPEECH_SEC=0.20 blips shorter than this are dropped
+  ASR_VAD_PAD_SEC=0.15        silence kept around speech when trimming
   ASR_VAD_SEARCH_SEC=4.0      pause search window around a max_sec boundary
   ASR_VAD_JOIN_GAP_SEC=0.5    group speech regions across pauses up to this
+
+Default tuning: Silero's published guidance for 16 kHz (512-sample windows,
+a probability threshold around 0.5, ~100 ms min silence, ~30 ms speech pad,
+~250 ms min speech) is the anchor, adapted for lecture audio and an
+energy-based detector rather than a probability one:
+
+  * frame 32 ms: exactly Silero's 512 samples at 16 kHz, finer boundaries
+    than the old 25 ms and still cheap in pure Python;
+  * min silence 0.25 s: Silero bridges 100 ms, but speakers pause 150-300 ms
+    inside a sentence; bridging only sub-250 ms gaps avoids fragmenting a
+    sentence into separate ASR pieces while still cutting at real pauses;
+  * pad 0.15 s: 30 ms is enough to avoid clipping a word edge, but 150 ms
+    keeps a little room tone so soft onsets/trailing syllables are not cut;
+  * min speech 0.20 s: a single spoken word is longer than this, so shorter
+    blips are clicks/noise rather than speech.
+  ASR_VAD_THRESHOLD stays 3.0 (an energy ratio, not Silero's probability, so
+  its number is not comparable) and the rest are unchanged.
 """
 from __future__ import annotations
 
@@ -49,13 +67,13 @@ __all__ = ["VAD_DEFAULTS", "analyze_wav", "split_wav_smart", "vad_enabled"]
 ANALYSIS_RATE = 4000
 
 VAD_DEFAULTS = {
-    "frame_ms": 25.0,
+    "frame_ms": 32.0,
     "noise_percentile": 10.0,
     "threshold": 3.0,
     "abs_floor": 40.0,
-    "min_silence_sec": 0.35,
-    "min_speech_sec": 0.10,
-    "pad_sec": 0.20,
+    "min_silence_sec": 0.25,
+    "min_speech_sec": 0.20,
+    "pad_sec": 0.15,
     "search_sec": 4.0,
     "join_gap_sec": 0.5,
 }

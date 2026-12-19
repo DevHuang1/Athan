@@ -13,6 +13,7 @@ Postgres service; needs psycopg), else SQLite under DATA_DIR for local dev.
 No other pip dependencies.
 """
 import argparse
+import difflib
 import gzip
 import hashlib
 import http.client
@@ -29,6 +30,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -945,6 +947,206 @@ def _vad_enabled():
     return raw not in ("0", "false", "no", "off")
 
 
+# ------------------------------------------ ASR repeat / hallucination filter
+# ASR loops on unclear audio: one sentence repeats until the piece ends,
+# near-identical variants pile up, or the model emits non-speech boilerplate
+# ("thank you for watching") when it hears nothing. This filter trims those
+# artifacts and is deliberately conservative with real lecture speech:
+#
+#   * exact consecutive repeats keep at most two copies (a teacher may
+#     genuinely repeat a sentence once);
+#   * consecutive near-duplicates (difflib ratio >= 0.9 and >= 20 normalized
+#     chars) keep only the first copy;
+#   * English boilerplate is dropped only when it repeats within the piece
+#     or the piece contains nothing else (one "thank you" after real content
+#     survives);
+#   * the Burmese thank-you is dropped only when it is the ENTIRE piece, the
+#     piece is short (<= 3 s) and the same text already appeared in an
+#     earlier piece of this upload: the first thanks is always kept, so a
+#     teacher's real thanks survives and only the repeated hallucination is
+#     removed;
+#   * [MM:SS] markers are never rewritten or reordered. A timestamp stays
+#     attached to the sentence it precedes; dropping a duplicate sentence
+#     drops its duplicate marker with it, and timestamp-only lines are kept.
+#
+# The joined transcript pass (cross_piece=True) keeps two copies of a
+# repeated sentence instead of one: two different pieces can legitimately
+# say the same thing, and no text from a different piece should vanish.
+# ASR_REPEAT_FILTER=0 disables the pass entirely (old behaviour).
+_ASR_TIMESTAMP_RE = re.compile(r"^\s*((?:\[\d{1,3}:\d{2}(?::\d{2})?\]\s*)+)")
+_ASR_SENTENCE_RE = re.compile(r"(?<=[.!?။])\s+")
+_ASR_BOILERPLATE_EN = ("thank you for watching", "thanks for watching",
+                      "please subscribe")
+_ASR_BOILERPLATE_MY = "ကျေးဇူးတင်ပါတယ်"
+_ASR_NEAR_DUP_RATIO = 0.9
+_ASR_NEAR_DUP_MIN_CHARS = 20
+_ASR_MY_THANKS_MAX_SEC = 3.0
+
+
+def _asr_filter_enabled():
+    """ASR_REPEAT_FILTER=0 (or false/no/off) disables the post-filter."""
+    raw = (os.environ.get("ASR_REPEAT_FILTER") or "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _norm_asr_unit(text):
+    """Lowercase words only: timestamps and punctuation don't affect repeats.
+
+    Uses Unicode categories rather than ``\\w`` so Myanmar combining marks
+    (vowel signs, medials) survive: ``\\w`` drops them and would mangle every
+    Burmese word.
+    """
+    text = re.sub(r"\[\d{1,3}:\d{2}(?::\d{2})?\]", " ", text.lower())
+    text = "".join(ch if unicodedata.category(ch)[0] not in "PS" else " "
+                   for ch in text)
+    return " ".join(text.split())
+
+
+def _asr_similar(first, second):
+    """True for exact or >= 0.9-similar units (near-dup needs some length)."""
+    if not first or not second:
+        return first == second
+    if first == second:
+        return True
+    if min(len(first), len(second)) < _ASR_NEAR_DUP_MIN_CHARS:
+        return False
+    matcher = difflib.SequenceMatcher(None, first, second)
+    # Cheap upper bounds first: SequenceMatcher.ratio() is quadratic-ish.
+    if matcher.real_quick_ratio() < _ASR_NEAR_DUP_RATIO:
+        return False
+    if matcher.quick_ratio() < _ASR_NEAR_DUP_RATIO:
+        return False
+    return matcher.ratio() >= _ASR_NEAR_DUP_RATIO
+
+
+def _asr_boilerplate(norm):
+    """'en'/'my' when a normalized unit is non-speech boilerplate, else None."""
+    if any(phrase in norm for phrase in _ASR_BOILERPLATE_EN):
+        return "en"
+    if norm == _ASR_BOILERPLATE_MY:
+        return "my"
+    return None
+
+
+_ASR_LOOP_MAX_PERIOD = 40  # tokens; longer "loops" are usually real speech
+
+
+def _collapse_token_loops(text, keep=2):
+    """Collapse "A A A ..." token loops in unpunctuated ASR output.
+
+    ASR loops are often one long blob without punctuation, which sentence
+    splitting cannot see. Only a motif repeated more than ``keep`` times is
+    trimmed (a teacher may repeat a phrase once), the tightest (shortest)
+    period wins, and only periods up to _ASR_LOOP_MAX_PERIOD tokens are
+    considered so ordinary prose is left alone.
+    """
+    tokens = text.split()
+    out = []
+    i = 0
+    while i < len(tokens):
+        period = repeats = 0
+        limit = min(_ASR_LOOP_MAX_PERIOD, (len(tokens) - i) // 2)
+        for p in range(1, limit + 1):
+            if tokens[i] != tokens[i + p] or tokens[i:i + p] != tokens[i + p:i + 2 * p]:
+                continue
+            reps = 2
+            while tokens[i + reps * p:i + (reps + 1) * p] == tokens[i:i + p]:
+                reps += 1
+            period, repeats = p, reps
+            break
+        if period and repeats > keep:
+            out.extend(tokens[i:i + period * keep])
+            i += period * repeats
+        else:
+            out.append(tokens[i])
+            i += 1
+    return " ".join(out)
+
+
+def _filter_asr_text(text, duration_sec=None, seen=None, cross_piece=False):
+    """Trim ASR repeat loops / hallucinated boilerplate (see block above).
+
+    duration_sec is the piece's audio length (used for the Burmese thanks
+    rule) and seen is a per-upload set shared across pieces.
+    """
+    return _filter_asr_text_stats(text, duration_sec, seen, cross_piece)[0]
+
+
+def _filter_asr_text_stats(text, duration_sec=None, seen=None,
+                           cross_piece=False):
+    """_filter_asr_text plus (dropped_chars, dropped_units) for metadata."""
+    if not text or not _asr_filter_enabled():
+        return text, 0, 0
+    keep_near = 2 if cross_piece else 1
+    out_lines = []
+    dropped = 0
+    last_norm = None  # carried across lines: line repeats are sentence repeats
+    run = 0
+    for line in text.splitlines():
+        match = _ASR_TIMESTAMP_RE.match(line)
+        prefix = match.group(1) if match else ""
+        body = line[match.end():] if match else line
+        units = [unit for unit in _ASR_SENTENCE_RE.split(body.strip())
+                 if unit.strip()]
+        if not units:
+            if prefix:
+                out_lines.append(prefix.strip())  # timestamp-only line
+            elif not line.strip():
+                out_lines.append("")  # keep paragraph breaks
+            continue
+        kept, norms = [], []
+        for unit in units:
+            norm = _norm_asr_unit(unit)
+            if not norm:
+                continue
+            similar = last_norm is not None and _asr_similar(norm, last_norm)
+            run = run + 1 if similar else 1
+            exact = last_norm is not None and norm == last_norm
+            if run <= (2 if exact else keep_near):
+                kept.append(unit)
+                norms.append(norm)
+                last_norm = norm
+            else:
+                dropped += 1
+        # English boilerplate is only suspicious when repeated or alone.
+        kinds = [_asr_boilerplate(norm) for norm in norms]
+        en_count = kinds.count("en")
+        if en_count and (en_count == len(norms)
+                         or (en_count >= 2 and not cross_piece)):
+            kept = [unit for unit, kind in zip(kept, kinds) if kind != "en"]
+            norms = [norm for norm, kind in zip(norms, kinds) if kind != "en"]
+            dropped += en_count
+        # A lone Burmese thanks is kept the first time and dropped when the
+        # same short whole-piece text shows up again (a hallucination loop).
+        if (not cross_piece and len(norms) == 1
+                and _asr_boilerplate(norms[0]) == "my"
+                and duration_sec is not None
+                and duration_sec <= _ASR_MY_THANKS_MAX_SEC):
+            if seen is not None and norms[0] in seen:
+                kept, norms, dropped = [], [], dropped + 1
+            elif seen is not None:
+                seen.add(norms[0])
+        content = _collapse_token_loops(" ".join(kept))
+        if content != " ".join(kept):
+            dropped += 1
+        if content:
+            out_lines.append(f"{prefix}{content}".strip() if prefix else content)
+        elif prefix:
+            out_lines.append(prefix.strip())
+    result = "\n".join(out_lines)
+    return result, max(0, len(text) - len(result)), dropped
+
+
+def _wav_duration_sec(wav_bytes):
+    """Audio length of a PCM WAV piece, or None when it can't be read."""
+    try:
+        with wave.open(io.BytesIO(wav_bytes)) as w:
+            rate = w.getframerate()
+            return w.getnframes() / float(rate) if rate else None
+    except Exception:
+        return None
+
+
 def _asr_request(asr, wav_bytes):
     """One piece, retried once on a transient failure: a 120-piece upload
     should not lose 20 minutes of work to one dropped connection."""
@@ -1031,8 +1233,10 @@ def transcribe_via_asr(wav_bytes):
     ASR_URL is the service base URL, e.g. http://athan-asr.railway.internal:8080
     on Railway's private network. Long audio is split into 30 s pieces first:
     by default at speech pauses with silence dropped (vad.py), or at fixed 30 s
-    boundaries when ASR_VAD=0. Returns {text, language, seconds, chunks,
-    audio_bytes, skipped_silence_sec}.
+    boundaries when ASR_VAD=0. Each piece's text goes through
+    _filter_asr_text() (repeat/hallucination trimming, ASR_REPEAT_FILTER=0
+    disables it) before joining. Returns {text, language, seconds, chunks,
+    audio_bytes, skipped_silence_sec, filtered_chars, filtered_lines}.
     """
     asr = (os.environ.get("ASR_URL") or "").rstrip("/")
     if not asr:
@@ -1067,16 +1271,31 @@ def transcribe_via_asr(wav_bytes):
     else:
         results = [_asr_request(asr, piece) for piece in pieces]
     texts, language = [], None
-    for text, lang in results:
+    filtered_chars = filtered_lines = 0
+    seen_boilerplate = set()
+    for piece, (text, lang) in zip(pieces, results):
+        language = language or lang
+        if not text:
+            continue
+        text, chars, units = _filter_asr_text_stats(
+            text, duration_sec=_wav_duration_sec(piece),
+            seen=seen_boilerplate)
+        filtered_chars += chars
+        filtered_lines += units
         if text:
             texts.append(text)
-        language = language or lang
-    return {"text": " ".join(texts),
+    joined, chars, units = _filter_asr_text_stats(" ".join(texts),
+                                                  cross_piece=True)
+    filtered_chars += chars
+    filtered_lines += units
+    return {"text": joined,
             "language": language,
             "seconds": round(time.time() - t0, 2),
             "chunks": len(pieces),
             "audio_bytes": len(wav_bytes),
-            "skipped_silence_sec": round(skipped_silence, 2)}
+            "skipped_silence_sec": round(skipped_silence, 2),
+            "filtered_chars": filtered_chars,
+            "filtered_lines": filtered_lines}
 
 
 # -------------------------------------------------------- transcript cleanup
