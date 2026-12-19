@@ -1,7 +1,7 @@
 /* Athan service worker: caches the app shell so the UI still opens when the
  * network is down. API calls and audio uploads are never cached. Bump
  * VERSION when the shell changes; old caches are deleted on activate. */
-const VERSION = "athan-shell-v1";
+const VERSION = "athan-shell-v2";
 const SHELL_CACHE = VERSION;
 
 const SHELL_URLS = [
@@ -80,6 +80,25 @@ async function staleWhileRevalidate(request) {
   const fresh = await network;
   return fresh || Response.error();
 }
+
+// Background Sync outbox: index.html registers the "athan-upload-queue" tag
+// whenever chunks or an upload are waiting. The browser fires this event when
+// connectivity returns; we wake every open client so it can drain its queue
+// (the queued audio lives in IndexedDB in the page, not here). With no client
+// open the event still resolves cleanly, so the browser does not keep retrying.
+self.addEventListener("sync", (event) => {
+  if (event.tag !== "athan-upload-queue") return;
+  event.waitUntil((async () => {
+    const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const client of clients) {
+      try {
+        client.postMessage({ type: "athan-sync" });
+      } catch (err) {
+        /* a client can disappear mid-loop; keep waking the others */
+      }
+    }
+  })().catch(() => undefined));
+});
 
 self.addEventListener("fetch", (event) => {
   const request = event.request;
