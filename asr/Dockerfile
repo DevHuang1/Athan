@@ -32,4 +32,19 @@ RUN curl -fsSL -o /app/Raj-1.7B-Q8_0.gguf \
 ENV HOST=0.0.0.0
 EXPOSE 8080
 # PORT is provided by Railway. -t caps CPU threads (Railway gives a few vCPUs).
-CMD ["sh", "-c", "exec /app/llama.cpp/build/bin/llama-server -m /app/Raj-1.7B-Q8_0.gguf --mmproj /app/mmproj-Raj-1.7B-Q8_0.gguf --host 0.0.0.0 --port ${PORT:-8080} -c 4096 -t ${ASR_THREADS:-4}"]
+#
+# Optional CPU knobs, appended only when set: every one is unset by default,
+# so the command (and llama.cpp's own defaults) is unchanged unless Railway
+# sets them:
+#   ASR_THREADS_BATCH -> --threads-batch  threads for prompt/batch evaluation.
+#       Benchmark this separately from ASR_THREADS (-t): a 30 s ASR piece is
+#       one large prompt, so batch eval dominates and can scale differently.
+#   ASR_BATCH_SIZE    -> --batch-size    max logical batch (llama.cpp: 2048).
+#   ASR_UBATCH_SIZE   -> --ubatch-size   physical micro-batch (default 512).
+#       Smaller ubatch lowers peak memory; larger may speed up long prompts.
+# Benchmark one variable at a time on Railway (same lecture upload, compare
+# transcribe seconds / real-time factor, and check the transcript is sane):
+#   ASR_THREADS_BATCH=4
+#   ASR_UBATCH_SIZE=256
+#   ASR_BATCH_SIZE=1024
+CMD ["sh", "-c", "EXTRA=\"\"; [ -n \"$ASR_THREADS_BATCH\" ] && EXTRA=\"$EXTRA --threads-batch $ASR_THREADS_BATCH\"; [ -n \"$ASR_BATCH_SIZE\" ] && EXTRA=\"$EXTRA --batch-size $ASR_BATCH_SIZE\"; [ -n \"$ASR_UBATCH_SIZE\" ] && EXTRA=\"$EXTRA --ubatch-size $ASR_UBATCH_SIZE\"; exec /app/llama.cpp/build/bin/llama-server -m /app/Raj-1.7B-Q8_0.gguf --mmproj /app/mmproj-Raj-1.7B-Q8_0.gguf --host 0.0.0.0 --port ${PORT:-8080} -c 4096 -t ${ASR_THREADS:-4} $EXTRA"]

@@ -71,6 +71,16 @@ def abs_sum(samples):
 
 
 class VadSplitTests(unittest.TestCase):
+    def test_defaults_follow_silero_guidance(self):
+        # 32 ms frames = 512 samples at 16 kHz (Silero's 16 kHz window); the
+        # other values are the conservative lecture-audio retune documented
+        # in vad.py (0.25 s min silence, 0.15 s pad, 0.20 s min speech).
+        self.assertEqual(vad.VAD_DEFAULTS["frame_ms"], 32.0)
+        self.assertEqual(vad.VAD_DEFAULTS["min_silence_sec"], 0.25)
+        self.assertEqual(vad.VAD_DEFAULTS["pad_sec"], 0.15)
+        self.assertEqual(vad.VAD_DEFAULTS["min_speech_sec"], 0.20)
+        self.assertEqual(vad.VAD_DEFAULTS["join_gap_sec"], 0.5)
+
     def test_all_silence_returns_no_pieces(self):
         wav = make_wav(silence(5))
         result = vad.split_wav_smart(wav)
