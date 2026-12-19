@@ -389,6 +389,191 @@
   .chip-btn:hover:not(:disabled) { filter: brightness(1.03); }
   .chip-btn:disabled { opacity: 0.6; cursor: default; }
 
+  /* ---------- study pack + lecture chat ---------- */
+  .study-grid {
+    display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
+    gap: 22px; margin-top: 18px; align-items: stretch;
+  }
+  .study-body { background-image: none; display: flex; flex-direction: column; gap: 12px; }
+  .study-intro { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+  .study-intro p { margin: 0; color: var(--muted); font-size: 14px; font-weight: 600; line-height: 1.55; max-width: 52ch; }
+  .study-status { font-size: 12.5px; font-weight: 800; color: var(--muted); line-height: 1.4; }
+  .study-loading { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 14px; font-weight: 700; }
+  .study-error {
+    background: var(--err-bg); color: var(--err-ink); border-radius: 12px;
+    padding: 10px 14px; font-size: 13.5px; font-weight: 700; line-height: 1.5;
+  }
+  .dots-anim { display: inline-flex; gap: 3px; }
+  .dots-anim i {
+    width: 6px; height: 6px; border-radius: 50%; background: currentColor;
+    animation: typing-bounce 1s ease-in-out infinite;
+  }
+  .dots-anim i:nth-child(2) { animation-delay: 0.15s; }
+  .dots-anim i:nth-child(3) { animation-delay: 0.3s; }
+  @keyframes typing-bounce {
+    0%, 100% { opacity: 0.35; transform: translateY(0); }
+    50% { opacity: 1; transform: translateY(-3px); }
+  }
+  .segmented {
+    display: inline-flex; align-items: center; gap: 2px; padding: 3px;
+    border: 1.5px solid var(--border); border-radius: 999px;
+    background: var(--code-bg); flex-wrap: wrap;
+  }
+  .seg-btn {
+    appearance: none; border: none; background: transparent; font: inherit;
+    font-size: 13px; font-weight: 800; color: var(--muted); padding: 7px 11px;
+    border-radius: 999px; cursor: pointer; display: inline-flex; align-items: center;
+    gap: 5px; line-height: 1.2;
+  }
+  .seg-btn:hover:not(:disabled) { color: var(--ink); }
+  .seg-btn:disabled { opacity: 0.55; cursor: default; }
+  .seg-btn[aria-selected="true"], .seg-btn[aria-pressed="true"] {
+    background: var(--panel); color: var(--ink); box-shadow: 1.5px 1.5px 0 var(--shadow);
+  }
+  .study-pane { padding-top: 14px; }
+  .quiz-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .quiz-q { font-size: 15.5px; font-weight: 800; line-height: 1.55; margin: 8px 0 10px; }
+  .quiz-options { display: grid; gap: 8px; }
+  .quiz-opt {
+    appearance: none; width: 100%; text-align: left; font: inherit; font-size: 14px;
+    font-weight: 700; line-height: 1.5; color: var(--ink); background: var(--field-bg);
+    border: 2px solid var(--border); border-radius: 13px; padding: 9px 13px;
+    cursor: pointer; display: flex; align-items: flex-start; gap: 9px;
+    box-shadow: 2px 2px 0 var(--shadow);
+  }
+  .quiz-opt:hover:not(:disabled) { background: var(--purple-soft); }
+  .quiz-opt:disabled { cursor: default; }
+  .quiz-opt .opt-letter {
+    flex: none; width: 21px; height: 21px; border-radius: 7px; display: inline-flex;
+    align-items: center; justify-content: center; font-size: 11.5px; font-weight: 900;
+    background: var(--chip-bg); color: var(--chip-ink);
+  }
+  .quiz-opt .opt-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .quiz-opt .opt-mark { flex: none; font-size: 11.5px; font-weight: 900; white-space: nowrap; }
+  .quiz-opt.correct { background: var(--save-ok-bg); border-color: var(--save-ok-line); color: var(--save-ok-ink); }
+  .quiz-opt.correct .opt-letter { background: var(--save-ok-line); color: #fff; }
+  .quiz-opt.wrong { background: var(--save-off-bg); border-color: var(--save-off-line); color: var(--save-off-ink); }
+  .quiz-opt.wrong .opt-letter { background: var(--save-off-line); color: #fff; }
+  .quiz-explain {
+    margin: 10px 0 0; padding: 9px 12px; border-left: 4px solid var(--purple);
+    background: var(--purple-soft); border-radius: 0 10px 10px 0;
+    font-size: 13px; font-weight: 600; line-height: 1.6; color: var(--ink);
+  }
+  .quiz-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+  .quiz-score { font-size: 13.5px; font-weight: 900; color: var(--purple-deep); }
+  .quiz-nav { display: flex; gap: 8px; align-items: center; margin-left: auto; }
+  .flashcard {
+    appearance: none; width: 100%; min-height: 150px; font: inherit; font-size: 15px;
+    font-weight: 700; line-height: 1.6; color: var(--ink); text-align: center;
+    cursor: pointer; padding: 18px 16px; border: 2px solid var(--border);
+    border-radius: 18px; background: linear-gradient(145deg, var(--head-yellow), var(--panel) 70%);
+    box-shadow: 3px 3px 0 var(--shadow); display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 8px; overflow-wrap: anywhere;
+  }
+  .flashcard:hover { filter: brightness(1.01); }
+  .flashcard .fc-card-hint {
+    font-size: 11px; font-weight: 900; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--muted);
+  }
+  .flashcard .fc-front { display: block; }
+  .flashcard .fc-back { display: none; color: var(--purple-deep); }
+  .flashcard.flipped .fc-front { display: none; }
+  .flashcard.flipped .fc-back { display: block; }
+  .fc-tags { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 10px; }
+  .fc-tag {
+    font-size: 11px; font-weight: 800; background: var(--chip-bg); color: var(--chip-ink);
+    border-radius: 999px; padding: 3px 9px;
+  }
+  .fc-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+  .fc-counter { font-size: 13px; font-weight: 900; color: var(--muted); }
+  .mm-tree, .mm-tree ul { list-style: none; margin: 0; padding: 0; }
+  .mm-tree ul { margin-left: 9px; padding-left: 17px; border-left: 2px dashed var(--faint); }
+  .mm-tree li { position: relative; padding: 3px 0 3px 14px; line-height: 1.55; }
+  .mm-tree ul li::before {
+    content: ""; position: absolute; left: -17px; top: 1.15em; width: 14px;
+    border-top: 2px dashed var(--faint);
+  }
+  .mm-node { display: inline-block; padding: 1px 8px; border-radius: 9px; font-size: 13.5px; font-weight: 700; line-height: 1.5; }
+  .mm-level-0 > .mm-node {
+    font-size: 15px; font-weight: 900; background: var(--head-yellow); color: var(--head-ink);
+    border: 1.5px solid var(--border); box-shadow: 2px 2px 0 var(--shadow);
+  }
+  .mm-level-1 > .mm-node { background: var(--purple-soft); color: var(--purple-deep); font-weight: 900; }
+  .mm-level-2 > .mm-node { background: var(--code-bg); color: var(--ink); }
+  .mm-level-3 > .mm-node { color: var(--muted); font-size: 12.5px; }
+  .mm-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+  .download-list { display: grid; gap: 10px; }
+  .download-row {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 10px 12px; border: 1.5px dashed var(--rule); border-radius: 13px;
+  }
+  .download-row .dl-main { flex: 1 1 180px; min-width: 0; }
+  .download-row strong { display: block; font-size: 14px; }
+  .download-row small { display: block; color: var(--muted); font-size: 12px; font-weight: 600; line-height: 1.5; margin-top: 2px; }
+
+  .chat-body { background-image: none; display: flex; flex-direction: column; gap: 10px; }
+  .chat-messages {
+    display: flex; flex-direction: column; gap: 10px; min-height: 150px;
+    max-height: 320px; overflow-y: auto; padding: 2px 2px 4px;
+  }
+  .chat-empty {
+    margin: auto; text-align: center; color: var(--muted); font-size: 13.5px;
+    font-weight: 600; line-height: 1.6; max-width: 30ch;
+  }
+  .chat-msg {
+    max-width: 92%; border: 1.5px solid var(--border); border-radius: 14px;
+    padding: 9px 12px; font-size: 14px; line-height: 1.65;
+    overflow-wrap: anywhere; white-space: pre-wrap;
+  }
+  .chat-msg.user { align-self: flex-end; background: var(--purple-soft); border-bottom-right-radius: 4px; }
+  .chat-msg.ai { align-self: flex-start; background: var(--panel); box-shadow: 2px 2px 0 var(--shadow); border-bottom-left-radius: 4px; }
+  .chat-msg.ai.declined { border-style: dashed; background: var(--code-bg); color: var(--muted); }
+  .chat-cites { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .cite-chip {
+    appearance: none; font: inherit; font-size: 11.5px; font-weight: 800; line-height: 1.4;
+    color: var(--chip-ink); background: var(--chip-bg); border: 1.5px solid var(--border);
+    border-radius: 999px; padding: 3px 9px; cursor: pointer; text-align: left;
+  }
+  .cite-chip:hover { filter: brightness(0.98); }
+  .chat-input-row { display: flex; gap: 8px; align-items: center; }
+  .chat-input { flex: 1; min-width: 0; }
+  .chat-note { font-size: 12px; font-weight: 700; color: var(--err-ink); margin: 0; }
+  .typing { display: inline-flex; gap: 4px; align-items: center; padding: 4px 2px; }
+  .typing .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--purple); animation: typing-bounce 1s ease-in-out infinite; }
+  .typing .dot:nth-child(2) { animation-delay: 0.15s; }
+  .typing .dot:nth-child(3) { animation-delay: 0.3s; }
+
+  .ts-pill {
+    appearance: none; font: inherit; font-size: 11px; font-weight: 900; line-height: 1.5;
+    color: var(--purple-deep); background: var(--chip-bg); border: 1.5px solid var(--border);
+    border-radius: 999px; padding: 0 6px; margin: 0 1px; cursor: pointer; vertical-align: baseline;
+  }
+  .ts-pill:hover { filter: brightness(0.97); }
+  .ts-peek {
+    display: block; margin: 5px 0 3px; padding: 7px 10px; border-left: 3px solid var(--purple);
+    background: var(--purple-soft); border-radius: 0 8px 8px 0; font-size: 12.5px;
+    font-weight: 600; line-height: 1.55; color: var(--ink);
+  }
+  .seg.ts-flash { background: var(--save-wait-bg); border-radius: 8px; box-shadow: 0 0 0 4px var(--save-wait-bg); }
+  .tts-btn {
+    appearance: none; font: inherit; font-size: 11.5px; font-weight: 800; line-height: 1.3;
+    color: var(--head-ink); background: rgba(255, 255, 255, 0.55);
+    border: 1.5px solid var(--border); border-radius: 999px; padding: 3px 9px;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 4px; margin-left: 6px;
+    box-shadow: 1.5px 1.5px 0 var(--shadow);
+  }
+  .tts-btn:hover:not(:disabled) { filter: brightness(1.02); }
+  .tts-btn:disabled { opacity: 0.6; cursor: default; }
+  .tts-btn.playing { background: var(--save-ok-bg); color: var(--save-ok-ink); border-color: var(--save-ok-line); }
+  .notes-audio { width: 100%; margin-top: 12px; display: block; }
+  @media (max-width: 960px) {
+    .study-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 720px) {
+    .chat-msg { max-width: 100%; }
+    .quiz-opt { font-size: 13.5px; }
+  }
+
   /* ---------- toast ---------- */
   #toast {
     position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 12px); z-index: 200;
@@ -644,6 +829,11 @@
           <span>Upload WAV</span>
         </button>
         <input type="file" id="fileInput" accept=".wav,audio/wav,audio/x-wav" hidden>
+        <button id="ocrBtn" class="btn btn-light" type="button" hidden>
+          <span aria-hidden="true">📷</span>
+          <span id="ocrLabel">Read whiteboard photo</span>
+        </button>
+        <input type="file" id="ocrInput" accept="image/*" hidden>
       </div>
       <small id="statusDetail" class="sr-only"></small>
     </div>
@@ -752,6 +942,9 @@
         <div class="panel-title">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4.5c.7 3 2 4.3 5 5-3 .7-4.3 2-5 5-.7-3-2-4.3-5-5 3-.7 4.3-2 5-5Z"/><path d="M18.5 14c.4 1.7 1.2 2.5 3 3-1.8.5-2.6 1.3-3 3-.4-1.7-1.2-2.5-3-3 1.8-.5 2.6-1.3 3-3Z"/><path d="M18 4.5v3M16.5 6h3"/></svg>
           <h2 id="notesTitle" tabindex="-1">AI notes</h2>
+          <button class="tts-btn" id="ttsBtn" type="button" aria-label="Listen to the notes" aria-pressed="false" hidden>
+            <span aria-hidden="true">🔊</span><span id="ttsLabel">Listen to notes</span>
+          </button>
         </div>
         <div class="panel-tools">
           <button class="tool-btn" id="copyAiBtn" type="button" aria-label="Copy AI notes" title="Copy notes" disabled>
@@ -781,9 +974,121 @@
           <p id="aiEmptyText">Finish a recording or upload a WAV file to generate notes.</p>
         </div>
         <div id="aiOutput" class="ai-output" hidden></div>
+        <audio id="notesAudio" class="notes-audio" controls hidden preload="none" aria-label="Notes audio"></audio>
       </div>
       <div class="panel-foot">
         <span id="aiStatus" role="status">Notes appear automatically after transcription.</span>
+      </div>
+    </section>
+  </div>
+
+  <div class="study-grid" id="studyZone" hidden>
+    <section class="panel" id="studyPanel" aria-labelledby="studyTitle">
+      <div class="panel-head panel-head-yellow">
+        <div class="panel-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15.5H6.5A2.5 2.5 0 0 0 4 21Z"/><path d="M4 5.5v13"/><path d="M8 7h8M8 11h6"/></svg>
+          <h2 id="studyTitle">Study pack</h2>
+        </div>
+        <div class="panel-tools">
+          <span class="study-status" id="studyStatus" role="status" aria-live="polite"></span>
+          <button class="tool-btn" id="studyRegenBtn" type="button" aria-label="Regenerate study pack" title="Regenerate" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 3.5V8h-4.5"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="panel-body study-body">
+        <div class="study-intro" id="studyIntro">
+          <p id="studyIntroText">Turn your notes into a quiz, flashcards and a mind map.</p>
+          <button class="btn btn-primary btn-sm" id="createStudyBtn" type="button">✨ Create study pack</button>
+        </div>
+        <div class="study-loading" id="studyLoading" role="status" hidden>
+          <span class="dots-anim" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span>Building your study pack…</span>
+        </div>
+        <div class="study-error" id="studyError" role="alert" hidden></div>
+        <div id="studyPack" hidden>
+          <div class="segmented" id="studyTabs" role="tablist" aria-label="Study pack">
+            <button class="seg-btn" id="tabQuiz" type="button" role="tab" data-tab="quiz" aria-selected="true" aria-controls="paneQuiz">🧠 Quiz</button>
+            <button class="seg-btn" id="tabFlashcards" type="button" role="tab" data-tab="flashcards" aria-selected="false" aria-controls="paneFlashcards" tabindex="-1">🃏 Flashcards</button>
+            <button class="seg-btn" id="tabMindmap" type="button" role="tab" data-tab="mindmap" aria-selected="false" aria-controls="paneMindmap" tabindex="-1">🗺 Mind map</button>
+            <button class="seg-btn" id="tabDownloads" type="button" role="tab" data-tab="downloads" aria-selected="false" aria-controls="paneDownloads" tabindex="-1">⬇ Downloads</button>
+          </div>
+          <div class="study-pane" id="paneQuiz" role="tabpanel" aria-labelledby="tabQuiz">
+            <div class="quiz-top">
+              <span class="quiz-score" id="quizScore" aria-live="polite">0/0</span>
+              <span class="study-status" id="quizProgress"></span>
+            </div>
+            <p class="quiz-q" id="quizQuestion"></p>
+            <div class="quiz-options" id="quizOptions"></div>
+            <p class="quiz-explain" id="quizExplain" hidden></p>
+            <div class="quiz-bar">
+              <button class="btn btn-light btn-sm" id="quizRegenBtn" type="button">🔄 Regenerate</button>
+              <div class="quiz-nav">
+                <button class="btn btn-primary btn-sm" id="quizNextBtn" type="button" hidden>Next →</button>
+              </div>
+            </div>
+          </div>
+          <div class="study-pane" id="paneFlashcards" role="tabpanel" aria-labelledby="tabFlashcards" hidden>
+            <button class="flashcard" id="fcCard" type="button" aria-pressed="false">
+              <span class="fc-card-hint" aria-hidden="true">Tap or press Enter to flip</span>
+              <span class="fc-front" id="fcFront"></span>
+              <span class="fc-back" id="fcBack"></span>
+            </button>
+            <div class="fc-tags" id="fcTags"></div>
+            <div class="fc-nav">
+              <button class="btn btn-light btn-sm" id="fcPrev" type="button" aria-label="Previous flashcard">← Back</button>
+              <span class="fc-counter" id="fcCounter" aria-live="polite">0 / 0</span>
+              <button class="btn btn-light btn-sm" id="fcNext" type="button" aria-label="Next flashcard">Next →</button>
+            </div>
+          </div>
+          <div class="study-pane" id="paneMindmap" role="tabpanel" aria-labelledby="tabMindmap" hidden>
+            <div id="mindmapTree" aria-label="Mind map tree"></div>
+            <div class="mm-actions">
+              <button class="btn btn-light btn-sm" id="mindmapCopyBtn" type="button">📋 Copy Mermaid</button>
+              <button class="btn btn-light btn-sm" id="mindmapDownloadBtn" type="button">⬇ Mind map (.md)</button>
+            </div>
+          </div>
+          <div class="study-pane" id="paneDownloads" role="tabpanel" aria-labelledby="tabDownloads" hidden>
+            <div class="download-list">
+              <div class="download-row">
+                <div class="dl-main"><strong>🃏 Anki flashcards</strong><small>CSV or .apkg for Anki, based on what this server supports.</small></div>
+                <button class="btn btn-light btn-sm" id="dlAnkiBtn" type="button">⬇ Anki flashcards</button>
+              </div>
+              <div class="download-row">
+                <div class="dl-main"><strong>🗺 Mind map</strong><small>Mermaid mind map as a Markdown file.</small></div>
+                <button class="btn btn-light btn-sm" id="dlMindmapBtn" type="button">⬇ Mind map (.md)</button>
+              </div>
+              <div class="download-row">
+                <div class="dl-main"><strong>📣 Quiz in Telegram</strong><small>Send the next quiz question as a poll to your classroom group.</small></div>
+                <button class="btn btn-light btn-sm" id="sendQuizBtn" type="button">🧠 Send quiz to Telegram group</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="chatPanel" aria-labelledby="chatTitle">
+      <div class="panel-head panel-head-blue">
+        <div class="panel-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.3 9.2 9.2 0 0 1-2.6-.4L4 21l1.6-4.2a8 8 0 0 1-1.1-4A8.4 8.4 0 0 1 13 4.5a8.4 8.4 0 0 1 8 7Z"/><path d="M8.5 11.5h.01M13 11.5h.01M17.5 11.5h.01"/></svg>
+          <h2 id="chatTitle">Ask your lectures</h2>
+        </div>
+        <div class="panel-tools">
+          <div class="segmented" id="chatScope" role="group" aria-label="Search scope">
+            <button class="seg-btn" id="chatScopeSession" type="button" aria-pressed="true">This lecture</button>
+            <button class="seg-btn" id="chatScopeAll" type="button" aria-pressed="false">All lectures</button>
+          </div>
+        </div>
+      </div>
+      <div class="panel-body chat-body">
+        <div class="chat-messages" id="chatMessages" role="log" aria-live="polite" aria-label="Chat with your lectures">
+          <p class="chat-empty" id="chatEmpty">Ask anything about this lecture or your past ones. Answers cite the timestamp they came from.</p>
+        </div>
+        <div class="chat-input-row">
+          <input type="text" class="chat-input" id="chatInput" placeholder="e.g. What is photosynthesis?" autocomplete="off" aria-label="Ask your lectures">
+          <button class="btn btn-primary btn-sm" id="chatSendBtn" type="button" aria-label="Send question">Send</button>
+        </div>
       </div>
     </section>
   </div>
@@ -943,6 +1248,21 @@ const tgChats = $("tgChats"), tgHint = $("tgHint"), serverHelp = $("serverHelp")
 const resumeCard = $("resumeCard"), resumeBtn = $("resumeBtn"), discardBtn = $("discardBtn");
 const resumeTitle = $("resumeTitle"), resumeMeta = $("resumeMeta");
 const saveStatusEl = $("saveStatus"), saveStatusText = $("saveStatusText");
+// Study pack, lecture chat and the optional TTS/OCR actions.
+const studyZone = $("studyZone"), studyIntro = $("studyIntro"), studyIntroText = $("studyIntroText");
+const createStudyBtn = $("createStudyBtn"), studyLoading = $("studyLoading"), studyError = $("studyError");
+const studyPackEl = $("studyPack"), studyStatus = $("studyStatus"), studyRegenBtn = $("studyRegenBtn");
+const studyTabs = $("studyTabs");
+const quizScore = $("quizScore"), quizProgress = $("quizProgress"), quizQuestion = $("quizQuestion");
+const quizOptions = $("quizOptions"), quizExplain = $("quizExplain"), quizNextBtn = $("quizNextBtn"), quizRegenBtn = $("quizRegenBtn");
+const fcCard = $("fcCard"), fcFront = $("fcFront"), fcBack = $("fcBack"), fcTags = $("fcTags");
+const fcPrev = $("fcPrev"), fcNext = $("fcNext"), fcCounter = $("fcCounter");
+const mindmapTree = $("mindmapTree"), mindmapCopyBtn = $("mindmapCopyBtn"), mindmapDownloadBtn = $("mindmapDownloadBtn");
+const dlAnkiBtn = $("dlAnkiBtn"), dlMindmapBtn = $("dlMindmapBtn"), sendQuizBtn = $("sendQuizBtn");
+const chatMessages = $("chatMessages"), chatEmpty = $("chatEmpty"), chatInput = $("chatInput"), chatSendBtn = $("chatSendBtn");
+const chatScopeSession = $("chatScopeSession"), chatScopeAll = $("chatScopeAll");
+const ttsBtn = $("ttsBtn"), ttsLabel = $("ttsLabel"), notesAudioEl = $("notesAudio");
+const ocrBtn = $("ocrBtn"), ocrInput = $("ocrInput");
 
 const AI_EMPTY_DEFAULT = aiEmptyText ? aiEmptyText.textContent : "";
 const AI_STATUS_DEFAULT = "Notes appear automatically after transcription.";
@@ -951,6 +1271,16 @@ const LOCAL_HINT = "Audio is transcribed on this Mac. Notes are generated from t
 
 let aiBusy = false, lastAi = null, aiConfigured = false;
 let aiAbort = null, notesGen = 0;
+
+// Server session backing the study pack / "This lecture" chat scope, plus
+// the cached study pack and its small view states.
+let currentServerSessionId = null;
+let studyPack = null, studyPackFor = null, studyBusy = false;
+let quizState = null, fcState = null;
+let chatBusy = false, chatScope = "session";
+let ttsBusy = false, notesAudioReady = false, notesAudioUrl = "";
+let ocrBusy = false;
+const tsIndex = new Map(); // "MM:SS" -> transcript line, for citation jumps
 
 let stream = null, audioCtx = null, processor = null, sourceNode = null, gainNode = null, analyser = null;
 let recording = false, chunks = [], segmentTimer = null, segIndex = 0, queue = Promise.resolve();
@@ -1380,11 +1710,21 @@ function updateCounts() {
 function resetNotes(subtitle) {
   notesGen += 1;
   lastAi = null;
+  currentServerSessionId = null;
+  studyPack = null;
+  studyPackFor = null;
+  quizState = null;
+  fcState = null;
+  if (studyPackEl) studyPackEl.hidden = true;
+  if (studyError) { studyError.hidden = true; studyError.textContent = ""; }
+  if (studyLoading) studyLoading.hidden = true;
+  stopNotesAudio();
   aiOutputEl.replaceChildren();
   aiOutputEl.hidden = true;
   aiEmptyEl.hidden = false;
   if (aiEmptyText) aiEmptyText.textContent = subtitle || AI_EMPTY_DEFAULT;
   aiIdleStatus();
+  updateStudyAvailability();
   syncControls();
 }
 function clearTranscript() {
@@ -1457,6 +1797,7 @@ async function transcribeBlob(blob, label) {
     const lang = data.language && data.language !== "None" ? " · " + data.language : "";
     p.querySelector(".meta").textContent = label + " · " + secs + "s" + lang;
     p.querySelector(".body").textContent = data.text || "(no speech heard)";
+    maybeSetLang(p.querySelector(".body"), data.text);
     transcriptParts.push(data.text || "");
     updateCounts();
     maybeScroll();
@@ -1782,6 +2123,7 @@ async function transcribeStoredChunk(chunk) {
         const lang = chunk.language && chunk.language !== "None" ? " · " + chunk.language : "";
         p.querySelector(".meta").textContent = (chunk.label || ("Segment " + chunk.seq)) + " · " + secs + "s" + lang;
         p.querySelector(".body").textContent = chunk.text || "(no speech heard)";
+        maybeSetLang(p.querySelector(".body"), chunk.text);
       }
       transcriptParts.push(chunk.text || "");
       updateCounts();
@@ -1934,6 +2276,7 @@ async function checkUnfinishedSession() {
 
 async function restoreSession(s) {
   activeSession = s;
+  currentServerSessionId = s.serverSessionId || null;
   if (s.title) titleInput.value = s.title;
   if (s.subject) subjectInput.value = s.subject;
   if (s.recorder) recorderInput.value = s.recorder;
@@ -1959,6 +2302,7 @@ async function restoreSession(s) {
       p.innerHTML = '<span class="meta"></span><span class="body"></span>';
       p.querySelector(".meta").textContent = c.label || ("Segment " + c.seq);
       p.querySelector(".body").textContent = c.text || "(no speech heard)";
+      maybeSetLang(p.querySelector(".body"), c.text);
       transcriptEl.appendChild(p);
       transcriptParts.push(c.text || "");
     }
@@ -2340,7 +2684,12 @@ function aiListSection(title, items) {
   const wrap = aiEl("div");
   wrap.appendChild(aiEl("h3", "", title));
   const ul = aiEl("ul");
-  clean.forEach((it) => ul.appendChild(aiEl("li", "", it)));
+  clean.forEach((it) => {
+    const li = aiEl("li");
+    appendRichText(li, it);
+    if (burmeseHeavy(it)) li.setAttribute("lang", "my");
+    ul.appendChild(li);
+  });
   wrap.appendChild(ul);
   return wrap;
 }
@@ -2350,7 +2699,10 @@ function renderAi(data) {
   if (data.summary) {
     const w = aiEl("div");
     w.appendChild(aiEl("h3", "", "Summary"));
-    w.appendChild(aiEl("p", "", String(data.summary)));
+    const p = aiEl("p");
+    appendRichText(p, String(data.summary));
+    if (burmeseHeavy(data.summary)) p.setAttribute("lang", "my");
+    w.appendChild(p);
     aiOutputEl.appendChild(w);
   }
   const kp = aiListSection("Key points", data.key_points);
@@ -2392,7 +2744,10 @@ function renderAi(data) {
   aiOutputEl.appendChild(aiEl("p", "ai-method", "Structured by AI · " + (data.method || "ai")));
   aiOutputEl.hidden = false;
   aiEmptyEl.hidden = true;
+  if (burmeseHeavy(aiMarkdown())) aiOutputEl.setAttribute("lang", "my");
+  else aiOutputEl.removeAttribute("lang");
   if (aiEmptyText && AI_EMPTY_DEFAULT) aiEmptyText.textContent = AI_EMPTY_DEFAULT;
+  updateStudyAvailability();
   syncControls();
 }
 function showNotesError(message) {
@@ -2494,6 +2849,701 @@ function setNotesPlaceholder(text) {
   syncControls();
 }
 
+// ---------------------------------------------------- study pack & lecture chat
+const MYANMAR_RE = /[\u1000-\u109f\uaa60-\uaa7f]/;
+
+function hasMyanmar(text) { return MYANMAR_RE.test(String(text || "")); }
+function burmeseHeavy(text) {
+  const s = String(text || "");
+  const my = (s.match(/[\u1000-\u109f\uaa60-\uaa7f]/g) || []).length;
+  if (!my) return false;
+  const latin = (s.match(/[A-Za-z]/g) || []).length;
+  return my >= Math.max(2, latin * 0.5);
+}
+function maybeSetLang(el, text) {
+  if (!el) return el;
+  if (hasMyanmar(text)) el.setAttribute("lang", "my");
+  else el.removeAttribute("lang");
+  return el;
+}
+function makeTsPill(ts) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "ts-pill";
+  b.textContent = "[" + ts + "]";
+  b.setAttribute("aria-label", "Jump to " + ts + " in the transcript");
+  b.addEventListener("click", () => revealTimestamp(ts, "", b));
+  return b;
+}
+function appendRichText(parent, text) {
+  const s = String(text === null || text === undefined ? "" : text);
+  const re = /\[(\d{1,3}:\d{2})\]/g;
+  let last = 0, m;
+  while ((m = re.exec(s))) {
+    if (m.index > last) parent.appendChild(document.createTextNode(s.slice(last, m.index)));
+    parent.appendChild(makeTsPill(m[1]));
+    last = re.lastIndex;
+  }
+  if (last < s.length) parent.appendChild(document.createTextNode(s.slice(last)));
+  return parent;
+}
+function indexTimestamps(text) {
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const m = line.match(/^\s*\[(\d{1,3}:\d{2})\]\s*(.+)$/);
+    if (m && m[2].trim() && !tsIndex.has(m[1])) tsIndex.set(m[1], m[2].trim());
+  }
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(String(text)); return true; }
+  catch (e) { return false; }
+}
+// Jump to a [MM:SS] line in the transcript; when it isn't on screen, expand
+// the matching stored line under the clicked chip and copy it.
+function revealTimestamp(ts, fallbackText, anchorEl) {
+  ts = String(ts || "");
+  if (!ts) return;
+  const marker = "[" + ts + "]";
+  const target = [...transcriptEl.querySelectorAll(".seg")]
+    .find((el) => (el.textContent || "").includes(marker));
+  if (target) {
+    const motion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "auto" : "smooth";
+    target.classList.add("ts-flash");
+    target.scrollIntoView({ block: "center", behavior: motion });
+    setTimeout(() => target.classList.remove("ts-flash"), 2400);
+    notice("Jumped to " + marker);
+    return;
+  }
+  if (anchorEl && anchorEl._tsPeek && anchorEl._tsPeek.isConnected) {
+    anchorEl._tsPeek.remove();
+    anchorEl._tsPeek = null;
+    return;
+  }
+  const line = tsIndex.get(ts) || String(fallbackText || "").trim();
+  const host = (anchorEl && anchorEl.closest && anchorEl.closest(".chat-msg")) || anchorEl;
+  if (!host) { notice(line ? marker + " " + line : "No transcript line for " + marker); return; }
+  const peek = document.createElement("span");
+  peek.className = "ts-peek";
+  peek.textContent = line ? marker + " " + line : "Transcript line for " + marker + " isn't on screen.";
+  if (host.classList && host.classList.contains("chat-msg")) host.appendChild(peek);
+  else host.after(peek);
+  if (anchorEl) anchorEl._tsPeek = peek;
+  setTimeout(() => { if (peek.isConnected) peek.remove(); }, 8000);
+  if (line) {
+    copyText(marker + " " + line).then((ok) => {
+      if (ok && peek.isConnected) peek.textContent += " · copied";
+    });
+  }
+}
+
+function studyFilename(ext) {
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  return "athan-study-" + stamp + "." + ext;
+}
+function sessionApi(kind) {
+  return serverUrl() + "/api/sessions/" + encodeURIComponent(currentServerSessionId) + "/" + kind;
+}
+async function responseError(res) {
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) { clearSavedPassword(); return new Error("wrong server password"); }
+  if (res.status === 404) return new Error("this lecture was not found on the server");
+  if (res.status === 503) return new Error("this feature is not set up on this server");
+  return new Error(data.error || ("server error " + res.status));
+}
+function normalizeStudyPack(data) {
+  const quiz = Array.isArray(data && data.quiz) ? data.quiz.filter((q) =>
+    q && typeof q.question === "string" && Array.isArray(q.options) && q.options.length >= 2 &&
+    Number.isInteger(q.correct_index) && q.correct_index >= 0 && q.correct_index < q.options.length) : [];
+  const flashcards = Array.isArray(data && data.flashcards)
+    ? data.flashcards.filter((c) => c && c.front && c.back) : [];
+  return {
+    title: String((data && data.title) || "Class notes"),
+    quiz: quiz.slice(0, 30),
+    flashcards: flashcards.slice(0, 60),
+    mindmap: data && typeof data.mindmap === "string" ? data.mindmap : "",
+  };
+}
+function showStudyError(message) {
+  if (!studyError) return;
+  studyError.textContent = message;
+  studyError.hidden = false;
+  studyStatus.textContent = "Study pack not ready";
+}
+function updateStudyAvailability() {
+  if (!studyZone) return;
+  const hasNotes = !!lastAi;
+  studyZone.hidden = !hasNotes;
+  if (!hasNotes) return;
+  const hasSession = !!currentServerSessionId;
+  const hasPack = !!studyPack && studyPackFor === currentServerSessionId;
+  studyIntro.hidden = hasPack || studyBusy;
+  createStudyBtn.hidden = !hasSession;
+  createStudyBtn.disabled = studyBusy || !hasSession;
+  studyRegenBtn.hidden = !hasPack;
+  if (!hasSession && !studyBusy) {
+    studyIntroText.textContent = "Send this lecture to the server first — the study pack is built from the saved session.";
+    studyIntro.hidden = false;
+  } else if (!hasPack && !studyBusy) {
+    studyIntroText.textContent = "Turn your notes into a quiz, flashcards and a mind map.";
+  }
+  setChatScope(chatScope);
+}
+async function createStudyPack(force) {
+  if (studyBusy) return;
+  if (!currentServerSessionId) { notice("Create notes from a saved server lecture first"); return; }
+  if (!force && studyPack && studyPackFor === currentServerSessionId) { activateStudyTab("quiz"); return; }
+  if (!serverUrl() && !hostedOnAthan) { showStudyError("Set the Athan server URL in Settings first."); return; }
+  studyBusy = true;
+  studyLoading.hidden = false;
+  studyError.hidden = true;
+  studyPackEl.hidden = true;
+  studyIntro.hidden = true;
+  studyStatus.textContent = "Building your study pack…";
+  try {
+    const res = await fetch(sessionApi("study"), { headers: authGetHeaders() });
+    if (!res.ok) throw await responseError(res);
+    studyPack = normalizeStudyPack(await res.json().catch(() => ({})));
+    studyPackFor = currentServerSessionId;
+    quizState = null;
+    fcState = null;
+    renderStudyPack();
+    activateStudyTab(studyPack.quiz.length ? "quiz"
+      : (studyPack.flashcards.length ? "flashcards" : "mindmap"));
+    studyPackEl.hidden = false;
+    studyStatus.textContent = "Made from your notes ✨";
+  } catch (e) {
+    showStudyError("Could not create the study pack: " + e.message + ".");
+  } finally {
+    studyBusy = false;
+    studyLoading.hidden = true;
+    updateStudyAvailability();
+  }
+}
+function renderStudyPack() {
+  if (!studyPack) return;
+  $("tabQuiz").textContent = "🧠 Quiz" + (studyPack.quiz.length ? " (" + studyPack.quiz.length + ")" : "");
+  $("tabFlashcards").textContent = "🃏 Flashcards" + (studyPack.flashcards.length ? " (" + studyPack.flashcards.length + ")" : "");
+}
+function activateStudyTab(name) {
+  if (!studyTabs) return;
+  for (const tab of studyTabs.querySelectorAll("[role=tab]")) {
+    const on = tab.dataset.tab === name;
+    tab.setAttribute("aria-selected", String(on));
+    tab.tabIndex = on ? 0 : -1;
+    const pane = $(tab.getAttribute("aria-controls"));
+    if (pane) pane.hidden = !on;
+  }
+  if (name === "quiz") renderQuiz();
+  else if (name === "flashcards") renderFlashcards();
+  else if (name === "mindmap") renderMindmap();
+}
+
+// ---- quiz
+function freshQuizState() { return { index: 0, chosen: -1, correct: 0, finished: false }; }
+function renderQuiz() {
+  if (!studyPack) return;
+  if (!quizState) quizState = freshQuizState();
+  const items = studyPack.quiz;
+  quizScore.textContent = quizState.correct + "/" + items.length;
+  quizProgress.textContent = items.length
+    ? (quizState.finished ? "All done" : "Question " + (quizState.index + 1) + " of " + items.length)
+    : "";
+  quizOptions.replaceChildren();
+  quizExplain.hidden = true;
+  quizNextBtn.hidden = true;
+  if (!items.length) {
+    quizQuestion.textContent = "No quiz questions for this lecture yet.";
+    return;
+  }
+  if (quizState.finished) {
+    quizQuestion.textContent = "You scored " + quizState.correct + "/" + items.length + " 🎉";
+    quizNextBtn.hidden = false;
+    quizNextBtn.textContent = "Start over";
+    return;
+  }
+  const q = items[quizState.index];
+  quizQuestion.textContent = q.question;
+  maybeSetLang(quizQuestion, q.question);
+  q.options.forEach((opt, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "quiz-opt";
+    b.dataset.index = String(i);
+    const letter = document.createElement("span");
+    letter.className = "opt-letter";
+    letter.setAttribute("aria-hidden", "true");
+    letter.textContent = String.fromCharCode(65 + i);
+    const txt = document.createElement("span");
+    txt.className = "opt-text";
+    txt.textContent = String(opt);
+    maybeSetLang(txt, opt);
+    const mark = document.createElement("span");
+    mark.className = "opt-mark";
+    b.append(letter, txt, mark);
+    b.addEventListener("click", () => answerQuiz(i));
+    quizOptions.appendChild(b);
+  });
+  if (quizState.chosen >= 0) paintQuizAnswer();
+}
+function answerQuiz(i) {
+  if (!quizState || quizState.chosen >= 0 || quizState.finished) return;
+  const q = studyPack.quiz[quizState.index];
+  if (!q) return;
+  quizState.chosen = i;
+  if (i === q.correct_index) quizState.correct += 1;
+  quizScore.textContent = quizState.correct + "/" + studyPack.quiz.length;
+  paintQuizAnswer();
+}
+function paintQuizAnswer() {
+  const q = studyPack.quiz[quizState.index];
+  if (!q) return;
+  [...quizOptions.querySelectorAll(".quiz-opt")].forEach((b, i) => {
+    b.disabled = true;
+    const mark = b.querySelector(".opt-mark");
+    if (i === q.correct_index) {
+      b.classList.add("correct");
+      if (mark) mark.textContent = "✓ Correct";
+    } else if (i === quizState.chosen) {
+      b.classList.add("wrong");
+      if (mark) mark.textContent = "✗ Not quite";
+    }
+  });
+  if (q.explanation) {
+    quizExplain.textContent = String(q.explanation);
+    maybeSetLang(quizExplain, q.explanation);
+    quizExplain.hidden = false;
+  }
+  quizNextBtn.hidden = false;
+  quizNextBtn.textContent = quizState.index + 1 >= studyPack.quiz.length ? "See score" : "Next →";
+}
+function nextQuiz() {
+  if (!quizState || !studyPack) return;
+  if (quizState.finished) { quizState = freshQuizState(); renderQuiz(); return; }
+  if (quizState.chosen < 0) return;
+  if (quizState.index + 1 >= studyPack.quiz.length) quizState.finished = true;
+  else { quizState.index += 1; quizState.chosen = -1; }
+  renderQuiz();
+}
+
+// ---- flashcards
+function renderFlashcards() {
+  if (!studyPack) return;
+  if (!fcState) fcState = { index: 0, flipped: false };
+  const cards = studyPack.flashcards;
+  if (!cards.length) {
+    fcFront.textContent = "No flashcards for this lecture yet.";
+    fcBack.textContent = "";
+    fcTags.replaceChildren();
+    fcCounter.textContent = "0 / 0";
+    fcPrev.disabled = fcNext.disabled = true;
+    return;
+  }
+  fcState.index = Math.max(0, Math.min(fcState.index, cards.length - 1));
+  const card = cards[fcState.index];
+  fcFront.textContent = String(card.front);
+  fcBack.textContent = String(card.back);
+  maybeSetLang(fcFront, card.front);
+  maybeSetLang(fcBack, card.back);
+  fcCard.classList.toggle("flipped", fcState.flipped);
+  fcCard.setAttribute("aria-pressed", String(fcState.flipped));
+  fcCard.setAttribute("aria-label",
+    "Flashcard " + (fcState.index + 1) + " of " + cards.length + ": " +
+    (fcState.flipped ? "answer shown" : "question shown") + ". Press Enter to flip.");
+  fcTags.replaceChildren();
+  const tagList = Array.isArray(card.tags) ? card.tags : String(card.tags || "").split(/\s+/);
+  tagList.filter(Boolean).forEach((tag) => {
+    const chip = document.createElement("span");
+    chip.className = "fc-tag";
+    chip.textContent = tag;
+    fcTags.appendChild(chip);
+  });
+  fcCounter.textContent = (fcState.index + 1) + " / " + cards.length;
+  fcPrev.disabled = fcState.index === 0;
+  fcNext.disabled = fcState.index === cards.length - 1;
+}
+function flipFlashcard() {
+  if (!fcState) return;
+  fcState.flipped = !fcState.flipped;
+  renderFlashcards();
+}
+function moveFlashcard(delta) {
+  if (!fcState || !studyPack || !studyPack.flashcards.length) return;
+  fcState.index = Math.max(0, Math.min(studyPack.flashcards.length - 1, fcState.index + delta));
+  fcState.flipped = false;
+  renderFlashcards();
+}
+
+// ---- mind map (parsed from Mermaid text; no Mermaid library is loaded)
+function mermaidNodeText(raw) {
+  let s = String(raw || "").trim();
+  if (!s) return "";
+  s = s.replace(/\s*::[\w-]+.*$/, "");
+  s = s.replace(/^[\w.-]+\s*(?=[([{])/, ""); // drop the node id before a shape
+  const shapes = [
+    [/^\(\((.*)\)\)$/s, 1],
+    [/^\)\)(.*)\(\($/s, 1],
+    [/^\((.*)\)$/s, 1],
+    [/^\[(.*)\]$/s, 1],
+    [/^\{\{(.*)\}\}$/s, 1],
+    [/^\{(.*)\}$/s, 1],
+    [/^>(.*)\]$/s, 1],
+  ];
+  for (const [re, group] of shapes) {
+    const m = s.match(re);
+    if (m) { s = m[group]; break; }
+  }
+  return s.replace(/<br\s*\/?>/gi, " ").replace(/\s+/g, " ").trim();
+}
+function parseMermaidMindmap(md) {
+  const lines = String(md || "").split(/\r?\n/);
+  let start = 0, found = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*mindmap\s*$/i.test(lines[i])) { start = i + 1; found = true; break; }
+  }
+  if (!found) {
+    for (let i = 0; i < lines.length; i++) {
+      if (/^\s*root/.test(lines[i])) { start = i; break; }
+    }
+  }
+  const root = { text: "Mind map", children: [] };
+  const stack = [{ indent: -1, node: root }];
+  for (let i = start; i < lines.length; i++) {
+    let raw = lines[i];
+    if (/^\s*```/.test(raw) || !raw.trim()) continue;
+    raw = raw.replace(/\t/g, "  ");
+    const indent = raw.match(/^\s*/)[0].length;
+    const text = mermaidNodeText(raw.trim());
+    if (!text) continue;
+    while (stack.length > 1 && stack[stack.length - 1].indent >= indent) stack.pop();
+    const node = { text, children: [] };
+    stack[stack.length - 1].node.children.push(node);
+    stack.push({ indent, node });
+  }
+  if (root.children.length === 1) return root.children[0];
+  if (!root.children.length) return { text: "Mind map", children: [] };
+  return root;
+}
+function renderMindmap() {
+  if (!studyPack) return;
+  mindmapTree.replaceChildren();
+  const tree = parseMermaidMindmap(studyPack.mindmap);
+  const build = (node, level) => {
+    const li = document.createElement("li");
+    li.className = "mm-level-" + Math.min(level, 3);
+    const span = document.createElement("span");
+    span.className = "mm-node";
+    span.textContent = node.text;
+    maybeSetLang(span, node.text);
+    li.appendChild(span);
+    if (node.children.length) {
+      const ul = document.createElement("ul");
+      node.children.forEach((child) => ul.appendChild(build(child, level + 1)));
+      li.appendChild(ul);
+    }
+    return li;
+  };
+  const top = document.createElement("ul");
+  top.className = "mm-tree";
+  top.appendChild(build(tree, 0));
+  mindmapTree.appendChild(top);
+}
+async function downloadMindmapFile() {
+  let text = studyPack ? studyPack.mindmap : "";
+  if (currentServerSessionId && serverUrl()) {
+    try {
+      const res = await fetch(sessionApi("mindmap"), { headers: authGetHeaders() });
+      if (res.status === 401) clearSavedPassword();
+      else if (res.ok) text = await res.text();
+    } catch (e) {}
+  }
+  if (!String(text || "").trim()) { notice("No mind map to download yet"); return; }
+  downloadText(studyFilename("md"), text.endsWith("\n") ? text : text + "\n");
+  notice("Mind map downloaded");
+}
+
+// ---- downloads
+async function downloadAnki() {
+  if (!currentServerSessionId) return;
+  dlAnkiBtn.disabled = true;
+  try {
+    const res = await fetch(sessionApi("anki") + "?format=apkg", { headers: authGetHeaders() });
+    if (!res.ok) throw await responseError(res);
+    const type = (res.headers.get("Content-Type") || "").toLowerCase();
+    const apkg = /octet-stream|zip|apkg/.test(type);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = studyFilename(apkg ? "apkg" : "csv");
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notice(apkg ? "Anki deck downloaded (.apkg)" : "Anki flashcards downloaded (.csv)");
+  } catch (e) {
+    notice("Could not download flashcards: " + e.message);
+  } finally {
+    dlAnkiBtn.disabled = false;
+  }
+}
+async function sendQuizToTelegram() {
+  if (!currentServerSessionId) return;
+  sendQuizBtn.disabled = true;
+  try {
+    const res = await fetch(sessionApi("quiz"), {
+      method: "POST", headers: authHeaders(), body: "{}",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) { clearSavedPassword(); throw new Error("wrong server password"); }
+    if (res.status === 400) throw new Error("no Telegram group is set up for this lecture");
+    if (!res.ok) throw new Error(data.error || ("server error " + res.status));
+    const idx = Number.isFinite(data.question_index) ? data.question_index + 1 : "?";
+    notice("Quiz sent to Telegram ✓ (question " + idx + " of " + (data.total || "?") + ")");
+  } catch (e) {
+    notice("Could not send the quiz: " + e.message);
+  } finally {
+    sendQuizBtn.disabled = false;
+  }
+}
+
+// ---- chat
+function setChatScope(scope) {
+  chatScope = scope === "session" ? "session" : "all";
+  const sessionOn = chatScope === "session" && !!currentServerSessionId;
+  chatScopeSession.setAttribute("aria-pressed", String(sessionOn));
+  chatScopeAll.setAttribute("aria-pressed", String(!sessionOn));
+  chatScopeSession.disabled = !currentServerSessionId;
+}
+function appendChatNote(text) {
+  const p = document.createElement("p");
+  p.className = "chat-note";
+  p.textContent = text;
+  chatMessages.appendChild(p);
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+function appendTyping() {
+  if (chatEmpty) chatEmpty.hidden = true;
+  const el = document.createElement("div");
+  el.className = "chat-msg ai typing";
+  const sr = document.createElement("span");
+  sr.className = "sr-only";
+  sr.textContent = "Thinking…";
+  el.appendChild(sr);
+  for (let i = 0; i < 3; i++) {
+    const dot = document.createElement("span");
+    dot.className = "dot";
+    el.appendChild(dot);
+  }
+  chatMessages.appendChild(el);
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+  return el;
+}
+function appendChatBubble(role, text, citations, declined) {
+  if (chatEmpty) chatEmpty.hidden = true;
+  const bubble = document.createElement("div");
+  bubble.className = "chat-msg " + (role === "user" ? "user" : "ai") + (declined ? " declined" : "");
+  const body = document.createElement("div");
+  body.className = "chat-text";
+  body.textContent = String(text || "");
+  maybeSetLang(body, text);
+  bubble.appendChild(body);
+  const cites = (citations || []).filter((c) => c && (c.title || c.text));
+  if (role !== "user" && cites.length) {
+    const row = document.createElement("div");
+    row.className = "chat-cites";
+    cites.forEach((c) => {
+      if (c.ts && c.text && !tsIndex.has(String(c.ts))) tsIndex.set(String(c.ts), String(c.text));
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "cite-chip";
+      chip.textContent = (c.title || "Lecture") + (c.ts ? " · " + c.ts : "");
+      chip.setAttribute("aria-label", "Source: " + chip.textContent);
+      chip.addEventListener("click", () => {
+        if (c.ts) revealTimestamp(c.ts, c.text || "", chip);
+        else copyText(c.text || c.title || "").then((ok) => notice(ok ? "Citation copied" : "No timestamp for this source"));
+      });
+      row.appendChild(chip);
+    });
+    bubble.appendChild(row);
+  }
+  chatMessages.appendChild(bubble);
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+  return bubble;
+}
+async function sendChat() {
+  const question = chatInput.value.trim();
+  if (!question || chatBusy) return;
+  chatInput.value = "";
+  appendChatBubble("user", question);
+  chatBusy = true;
+  chatSendBtn.disabled = true;
+  chatSendBtn.setAttribute("aria-busy", "true");
+  const typing = appendTyping();
+  try {
+    const payload = { question };
+    if (chatScope === "session" && currentServerSessionId) payload.session_id = currentServerSessionId;
+    const res = await fetch(serverUrl() + "/api/chat", {
+      method: "POST", headers: authHeaders(), body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw await responseError(res);
+    const data = await res.json().catch(() => ({}));
+    typing.remove();
+    appendChatBubble("ai", data.answer || "(no answer)", data.citations || [], !!data.declined);
+    if (data.error) appendChatNote(String(data.error));
+  } catch (e) {
+    typing.remove();
+    appendChatBubble("ai", "Sorry — " + e.message + ". Check the server password in Settings and try again.", [], true);
+  } finally {
+    chatBusy = false;
+    chatSendBtn.disabled = false;
+    chatSendBtn.removeAttribute("aria-busy");
+  }
+}
+
+// ---- text-to-speech (optional; shown only when /health says tts is on)
+function notesSpeechText() {
+  if (!lastAi) return "";
+  const parts = [];
+  if (lastAi.title) parts.push(String(lastAi.title));
+  if (lastAi.summary) parts.push(String(lastAi.summary));
+  (lastAi.key_points || []).forEach((p) => parts.push(String(p)));
+  return parts.join(". ").replace(/\s+/g, " ").trim().slice(0, 2000);
+}
+function updateTtsButton() {
+  if (!ttsBtn) return;
+  const playing = notesAudioReady && notesAudioEl && !notesAudioEl.paused && !notesAudioEl.ended;
+  ttsBtn.classList.toggle("playing", !!playing);
+  ttsBtn.setAttribute("aria-pressed", String(!!playing));
+  ttsLabel.textContent = playing ? "Pause"
+    : (notesAudioReady && notesAudioEl && !notesAudioEl.ended ? "Resume" : "Listen to notes");
+  ttsBtn.setAttribute("aria-label", playing ? "Pause reading the notes" : "Listen to the notes");
+}
+function stopNotesAudio() {
+  if (!notesAudioEl) return;
+  try { notesAudioEl.pause(); } catch (e) {}
+  notesAudioEl.hidden = true;
+  if (notesAudioUrl) { URL.revokeObjectURL(notesAudioUrl); notesAudioUrl = ""; }
+  notesAudioEl.removeAttribute("src");
+  try { notesAudioEl.load(); } catch (e) {}
+  notesAudioReady = false;
+  updateTtsButton();
+}
+async function toggleNotesAudio() {
+  if (ttsBusy) return;
+  if (notesAudioReady && notesAudioEl) {
+    if (notesAudioEl.paused) notesAudioEl.play().catch(() => {});
+    else notesAudioEl.pause();
+    updateTtsButton();
+    return;
+  }
+  const text = notesSpeechText();
+  if (!text) { notice("No notes to read yet"); return; }
+  ttsBusy = true;
+  ttsBtn.disabled = true;
+  try {
+    const res = await fetch(serverUrl() + "/api/tts", {
+      method: "POST", headers: authHeaders(), body: JSON.stringify({ text }),
+    });
+    if (!res.ok) throw await responseError(res);
+    const blob = await res.blob();
+    if (notesAudioUrl) URL.revokeObjectURL(notesAudioUrl);
+    notesAudioUrl = URL.createObjectURL(blob);
+    notesAudioEl.src = notesAudioUrl;
+    notesAudioEl.hidden = false;
+    notesAudioReady = true;
+    try { await notesAudioEl.play(); } catch (e) {}
+    updateTtsButton();
+  } catch (e) {
+    notice("Could not read notes: " + e.message);
+  } finally {
+    ttsBusy = false;
+    ttsBtn.disabled = false;
+  }
+}
+
+// ---- OCR of a whiteboard photo (optional; hidden unless /health says ocr)
+function ocrTextOf(data) {
+  if (data === null || data === undefined) return "";
+  if (typeof data === "string") return data.trim();
+  if (Array.isArray(data)) return data.map(ocrTextOf).filter(Boolean).join("\n").trim();
+  if (typeof data !== "object") return "";
+  for (const key of ["text", "ocr_text", "content", "result", "transcription"]) {
+    const value = data[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  for (const key of ["lines", "results", "blocks", "data", "text", "regions"]) {
+    const text = ocrTextOf(data[key]);
+    if (text) return text;
+  }
+  return "";
+}
+function downscaleImage(file, maxPx) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, maxPx / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL("image/jpeg", 0.85));
+      } catch (e) {
+        reject(e);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("could not open that image")); };
+    img.src = url;
+  });
+}
+function appendOcrText(text) {
+  const empty = transcriptEl.querySelector(".empty-state");
+  if (empty) empty.remove();
+  const p = document.createElement("p");
+  p.className = "seg ocr-seg";
+  const meta = document.createElement("span");
+  meta.className = "meta";
+  meta.textContent = "📷 Whiteboard photo";
+  const body = document.createElement("span");
+  body.className = "body";
+  body.textContent = text;
+  maybeSetLang(body, text);
+  p.append(meta, body);
+  transcriptEl.appendChild(p);
+  transcriptParts.push(text);
+  updateCounts();
+  maybeScroll();
+}
+async function handleWhiteboardPhoto() {
+  const file = ocrInput.files && ocrInput.files[0];
+  ocrInput.value = "";
+  if (!file || ocrBusy) return;
+  if (!/^image\//.test(file.type || "")) { notice("Please choose an image file"); return; }
+  ocrBusy = true;
+  ocrBtn.disabled = true;
+  try {
+    const dataUrl = await downscaleImage(file, 1600);
+    const imageBase64 = String(dataUrl).split(",")[1] || "";
+    const res = await fetch(serverUrl() + "/api/ocr", {
+      method: "POST", headers: authHeaders(), body: JSON.stringify({ image_base64: imageBase64 }),
+    });
+    if (!res.ok) throw await responseError(res);
+    const data = await res.json().catch(() => ({}));
+    const text = ocrTextOf(data);
+    if (!text) throw new Error("no text was found in the photo");
+    appendOcrText(text);
+    notice("Whiteboard text added to the transcript");
+  } catch (e) {
+    notice("Could not read the photo: " + e.message);
+  } finally {
+    ocrBusy = false;
+    ocrBtn.disabled = false;
+  }
+}
+
 async function summarizeWithAi() {
   const text = transcriptParts.join("\n").trim();
   if (aiBusy) return;
@@ -2592,6 +3642,8 @@ async function uploadAndTrack() {
     data = await res.json().catch(() => ({}));
     if (res.status === 401) { clearSavedPassword(); throw new Error("wrong server password — it will be asked again when you send"); }
     if (!res.ok) throw new Error(data.error || ("server error " + res.status));
+    currentServerSessionId = data.id || null;
+    updateStudyAvailability();
     if (sess && recDbSupported()) {
       sess.uploadState = "sent";
       sess.serverSessionId = data.id || null;
@@ -2619,6 +3671,8 @@ async function uploadAndTrack() {
       return;
     }
     showError("Upload to server failed (" + e.message + "). Showing local AI notes instead.");
+    currentServerSessionId = null;
+    updateStudyAvailability();
     if (sess && recDbSupported()) {
       // The server rejected the request: do not keep retrying it in the
       // background. The local notes below are the fallback result.
@@ -2658,6 +3712,9 @@ async function uploadAndTrack() {
         if (fr.ok) full = await fr.json();
       } catch (e) {}
       if (!full) continue; // retry the full fetch on a later poll
+      if (full.id) currentServerSessionId = full.id;
+      if (full.transcript_text) indexTimestamps(full.transcript_text);
+      updateStudyAvailability();
       const shown = Object.assign({}, full.structured || {});
       if (full.cleaned_text) shown.cleaned_text = full.cleaned_text;
       lastAi = shown;
@@ -3039,6 +4096,54 @@ const histRefreshBtn = document.getElementById("histRefreshBtn");
 if (histRefreshBtn) histRefreshBtn.addEventListener("click", loadHistory);
 tgTestBtn.addEventListener("click", tgTest);
 
+// ---- study pack
+createStudyBtn.addEventListener("click", () => createStudyPack(false));
+studyRegenBtn.addEventListener("click", () => createStudyPack(true));
+quizRegenBtn.addEventListener("click", () => createStudyPack(true));
+quizNextBtn.addEventListener("click", nextQuiz);
+studyTabs.addEventListener("click", (e) => {
+  const tab = e.target.closest("[role=tab]");
+  if (tab) activateStudyTab(tab.dataset.tab);
+});
+studyTabs.addEventListener("keydown", (e) => {
+  const tabs = [...studyTabs.querySelectorAll("[role=tab]")];
+  const i = tabs.indexOf(document.activeElement);
+  if (i < 0) return;
+  let next = null;
+  if (e.key === "ArrowRight") next = tabs[(i + 1) % tabs.length];
+  else if (e.key === "ArrowLeft") next = tabs[(i - 1 + tabs.length) % tabs.length];
+  else if (e.key === "Home") next = tabs[0];
+  else if (e.key === "End") next = tabs[tabs.length - 1];
+  if (next) { e.preventDefault(); next.focus(); activateStudyTab(next.dataset.tab); }
+});
+fcCard.addEventListener("click", flipFlashcard);
+fcPrev.addEventListener("click", () => moveFlashcard(-1));
+fcNext.addEventListener("click", () => moveFlashcard(1));
+mindmapCopyBtn.addEventListener("click", async () => {
+  if (!studyPack || !studyPack.mindmap) return;
+  notice(await copyText(studyPack.mindmap) ? "Mermaid copied" : "Copy failed");
+});
+mindmapDownloadBtn.addEventListener("click", downloadMindmapFile);
+dlMindmapBtn.addEventListener("click", downloadMindmapFile);
+dlAnkiBtn.addEventListener("click", downloadAnki);
+sendQuizBtn.addEventListener("click", sendQuizToTelegram);
+
+// ---- lecture chat
+chatSendBtn.addEventListener("click", sendChat);
+chatInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); sendChat(); }
+});
+chatScopeSession.addEventListener("click", () => setChatScope("session"));
+chatScopeAll.addEventListener("click", () => setChatScope("all"));
+
+// ---- optional TTS / OCR actions
+ttsBtn.addEventListener("click", toggleNotesAudio);
+notesAudioEl.addEventListener("play", updateTtsButton);
+notesAudioEl.addEventListener("pause", updateTtsButton);
+notesAudioEl.addEventListener("ended", updateTtsButton);
+ocrBtn.addEventListener("click", () => ocrInput.click());
+ocrInput.addEventListener("change", handleWhiteboardPhoto);
+
 refreshSession();
 clearTranscript();
 tgRefreshHint();
@@ -3068,6 +4173,8 @@ fetch("/health").then((r) => r.json()).then((h) => {
   healthChecked = true;
   hostedOnAthan = h.service === "Athan server";
   aiConfigured = !!h.llm;
+  ttsBtn.hidden = !h.tts;
+  ocrBtn.hidden = !h.ocr;
   refreshSession();
   const detail = hostedOnAthan
     ? "Server connected. Press Start and speak."
